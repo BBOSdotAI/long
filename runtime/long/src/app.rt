@@ -1,5 +1,6 @@
-use crate::command::Command;
+use crate::command::{AsyncCommand, Command, Handler};
 use crate::events::{APP_ORIGIN, START_URL, on_event};
+use crate::pool::{DEFAULT_MAX_IN_FLIGHT, DEFAULT_WORKERS, MAX_WORKERS, WorkerPool};
 use crate::sys::report;
 use lng_sys::*;
 use permissions::Policy;
@@ -17,7 +18,9 @@ pub struct App {
     pub(crate) height: u32,
     pub(crate) devtools: bool,
     pub(crate) assets: &'static [Asset],
-    pub(crate) commands: Vec<(String, Command)>,
+    pub(crate) commands: Vec<(String, Handler)>,
+    pub(crate) worker_count: usize,
+    pub(crate) pool: Option<WorkerPool>,
     pub(crate) policy: Policy,
     pub(crate) start_url: String,
     pub(crate) dev_origin: String, // empty unless `dev_server` was called
@@ -33,7 +36,8 @@ impl App {
         policy.allow_origin(APP_ORIGIN);
         App {
             title: String::from("Long"), width: 800, height: 600, devtools: false, assets: &[],
-            commands: Vec::new(), policy, start_url: String::from(START_URL), dev_origin: String::new(),
+            commands: Vec::new(), worker_count: DEFAULT_WORKERS, pool: None, policy,
+            start_url: String::from(START_URL), dev_origin: String::new(),
             window: 0, handles: Vec::new(), failed: false,
         }
     }
@@ -78,14 +82,34 @@ impl App {
         self
     }
 
-    /// Registers a command. The page can only call it once it is also `allow`ed.
+    /// Registers a sync command. The page can only call it once it is also `allow`ed.
     pub fn command(mut self, name: &str, handler: Command) -> App {
+        self.push_command(name, Handler::Sync(handler));
+        self
+    }
+
+    /// Registers an async command executed on the bounded worker pool.
+    pub fn command_async(mut self, name: &str, handler: AsyncCommand) -> App {
+        self.push_command(name, Handler::Async(handler));
+        self
+    }
+
+    /// Configures worker thread count for async commands (1..=32, default 4).
+    pub fn workers(mut self, count: usize) -> App {
+        if count == 0 {
+            eprintln!("long: worker count must be at least 1");
+            panic!("invalid worker count");
+        }
+        self.worker_count = if count > MAX_WORKERS { MAX_WORKERS } else { count };
+        self
+    }
+
+    fn push_command(&mut self, name: &str, handler: Handler) {
         if self.commands.iter().any(|(known, _)| known.as_str() == name) {
             eprintln!("long: command {name:?} is registered twice");
             panic!("duplicate command");
         }
         self.commands.push((String::from(name), handler));
-        self
     }
 
     /// Lets pages from an allowed origin call `name` (permissions are deny-by-default).
@@ -108,6 +132,9 @@ impl App {
             return 1;
         }
         let mut app = self;
+        if app.commands.iter().any(|(_, handler)| matches!(handler, Handler::Async(_))) {
+            app.pool = Some(WorkerPool::new(app.worker_count, DEFAULT_MAX_IN_FLIGHT));
+        }
         // C borrows `app` until lng_shutdown returns (S6), and it stays in this frame until then.
         let user = &mut app as *mut App as *mut c_void;
         let mut ran = unsafe { lng_set_event_handler(on_event, user) };
@@ -117,10 +144,14 @@ impl App {
         if ran != LNG_OK {
             report("lng_run", ran);
         }
-        // Shutdown order (RT#6): run has returned, so shut down, then check the handle table.
+        // Shutdown order (RT#6): run has returned, so shut down C (cancelling requests/tasks),
+        // then join worker threads before checking the handle table.
         let stopped = lng_shutdown();
         if stopped != LNG_OK {
             report("lng_shutdown", stopped);
+        }
+        if let Some(pool) = &mut app.pool {
+            pool.shutdown();
         }
         let live = app.handles.len();
         if live != 0 {

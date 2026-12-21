@@ -47,7 +47,7 @@ void lng__dispatch_set_stopped(void); /* any thread: post_to_main refuses from n
 /* crash.c. The event kind whose handler runs now, LNG_RUNNING_TASK for a task, or 0; read by the
  * SIGILL/SIGTRAP handler that prints a line before the process dies. */
 #define LNG_RUNNING_TASK 100
-extern volatile sig_atomic_t lng__running_kind;
+extern _Thread_local volatile sig_atomic_t lng__running_kind;
 void lng__crash_report_install(void); /* main thread, in lng_init */
 
 /* window.c */

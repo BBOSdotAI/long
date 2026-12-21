@@ -34,3 +34,10 @@ if [[ $status == 0 ]] || ! grep -q "long: fatal: SIGILL, a panic in Rattle code,
   echo "FAIL crash run: exit $status"; cat "$log"; exit 1
 fi
 echo "crash run ok: exit $status, $(grep 'long: fatal' "$log")"
+
+# RTv2#13: a worker-thread panic reports "in an async command" without racing main-thread state.
+status=0; "${gui[@]}" "$OUT_ROOT/e2e_app/e2e_app" --crash-async >"$log" 2>&1 || status=$?
+if [[ $status == 0 ]] || ! grep -q "long: fatal: SIGILL, a panic in Rattle code, in an async command" "$log"; then
+  echo "FAIL async crash run: exit $status"; cat "$log"; exit 1
+fi
+echo "async crash run ok: exit $status, $(grep 'long: fatal' "$log")"

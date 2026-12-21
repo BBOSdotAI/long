@@ -27,7 +27,27 @@ pub(crate) fn header(name: &str, value: &str) -> LngHeader {
     LngHeader { name: name.as_ptr(), name_len: name.len(), value: value.as_ptr(), value_len: value.len() }
 }
 
-pub(crate) fn respond(request: u64, status: u32, mime: &str, headers: &[LngHeader], body: &[u8]) {
+pub(crate) fn try_respond(request: u64, status: u32, mime: &str, headers: &[LngHeader], body: &[u8]) -> i32 {
     // Safe: each header points into text that its caller keeps alive across this call (`header`).
-    check("lng_scheme_respond", unsafe { lng_scheme_respond(request, status, mime.as_bytes(), headers, body) });
+    let rc = unsafe { lng_scheme_respond(request, status, mime.as_bytes(), headers, body) };
+    check("lng_scheme_respond", rc);
+    rc
+}
+
+pub(crate) fn respond(request: u64, status: u32, mime: &str, headers: &[LngHeader], body: &[u8]) {
+    let _ = try_respond(request, status, mime, headers, body);
+}
+
+/// Posts a boxed payload to the main thread. Frees `payload` immediately if C refuses (Rule S2).
+pub(crate) fn post_task<T: Drop>(task: LngTaskFn, payload: Box<T>) -> bool {
+    let raw = Box::into_raw(payload) as *mut std::ffi::c_void;
+    let rc = unsafe { lng_post_to_main(task, raw) };
+    if rc != LNG_OK {
+        drop(unsafe { Box::from_raw(raw as *mut T) });
+        if rc != LNG_E_GONE && rc != LNG_E_STOPPED {
+            report("lng_post_to_main", rc);
+        }
+        return false;
+    }
+    true
 }

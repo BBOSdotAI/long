@@ -28,7 +28,8 @@ fn main() -> u8 {
 
 - `command` registers a handler. `allow` lets pages call it. A registered command that is not allowed answers `permission_denied`.
 - There are no macros: every command is registered by hand in `main`.
-- Handlers are sync and run on the main thread (ABI v0). `Ctx::emit(event, payload)` sends `{"event","payload"}` to the calling page's `window.__long.listen` callbacks, and `Ctx::close_window()` closes the window. Both take effect after the reply.
+- Handlers registered with `command` are sync and run on the main thread. `Ctx::emit(event, payload)` sends `{"event","payload"}` to the calling page's `window.__long.listen` callbacks, and `Ctx::close_window()` closes the window. Both take effect after the reply.
+- Handlers registered with `command_async` run on a bounded worker thread pool (`App::workers(n)`, default `4`, max `32`). Total in-flight async jobs are capped at `64` (below C's `max_pending = 256`) so bursts return `200` `{"ok":false,"error":{"code":"busy",...}}` without starving sync IPC or `long://app/` assets. `AsyncCtx::emit` delivers immediately via `lng_post_to_main`; `AsyncCtx::close_window` executes after the reply only if `lng_scheme_respond` succeeds (`LNG_OK`, aborting on stale-reload `LNG_E_GONE`).
 - `run()` returns the exit status: 0, or 1 if long-platform failed or a handle outlived shutdown.
 
 `bundle` is generated per build target by `runtime/gen-bundle.sh` (Rattle has no `include_bytes!` and no build scripts). `bundle::apply` sets what differs between targets:
@@ -86,9 +87,10 @@ A panic in Rattle code, a command included, ends the process with SIGILL. Rattle
 
 ```
 long: fatal: SIGILL, a panic in Rattle code, while handling IPC_MESSAGE
+long: fatal: SIGILL, a panic in Rattle code, in an async command
 ```
 
-Return `Err` for anything a caller can cause. The runtime itself panics only on a programming error at startup: registering one command name twice.
+Main-thread stack overflow uses an alternate signal stack (`sigaltstack`); async workers run on standard 8 MiB pthread stacks with the 1 MiB foreign stack reserve. Return `Err` for anything a caller can cause. The runtime itself panics only on a programming error at startup: registering one command name twice or setting `workers(0)`.
 
 ## Tests
 
@@ -98,4 +100,4 @@ Return `Err` for anything a caller can cause. The runtime itself panics only on 
 - `permissions-test`: an (origin, command) -> decision table, and the empty policy.
 - `long-test`: asset paths and media types, and `ipc::handle` with origins that a page cannot produce.
 - the greet example, built only.
-- `e2e-app` under xvfb on the real long-platform: greet, each structured error, malformed and oversized bodies, escaping, emit, CSP, a subframe, a blocked navigation, and a clean exit with no live handles. A second run calls a panicking command and expects the crash line.
+- `e2e-app` under xvfb on the real long-platform: greet, each structured error, malformed and oversized bodies, escaping, emit, non-blocking async commands, progress emits, `"busy"` backpressure without HTTP 503, stale-reload `close_window` abort, mid-flight shutdown cancellation, CSP, a subframe, a blocked navigation, and a clean exit with no live handles. Additional runs invoke sync (`--crash`) and async (`--crash-async`) panicking commands and expect the fatal crash lines.

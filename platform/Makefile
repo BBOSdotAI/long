@@ -24,7 +24,7 @@ SRC := common/handles.c common/errors.c linux/app.c linux/crash.c linux/dispatch
 OBJ := $(SRC:%.c=$(OUT)/%.o)
 LIB := $(OUT)/liblng-platform.a
 HEADERS := include/lng_platform.h common/common.h linux/internal.h linux/bridge-script.h
-GUI = xvfb-run -a dbus-run-session --
+GUI = NO_AT_BRIDGE=1 xvfb-run -a dbus-run-session --
 
 all: $(LIB)
 

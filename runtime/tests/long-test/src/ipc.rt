@@ -2,7 +2,7 @@
 //! default CSP cannot produce (an opaque-origin frame cannot even run a script).
 
 use long::ipc::handle;
-use long::{App, CommandError, Ctx, Json};
+use long::{App, AsyncCtx, CommandError, Ctx, Json};
 use lng_sys::LNG_F_MAIN_FRAME;
 
 const MAIN: u32 = LNG_F_MAIN_FRAME;
@@ -16,6 +16,10 @@ fn greet(_ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
 }
 
 fn secret(_ctx: &mut Ctx, _args: &Json) -> Result<Json, CommandError> {
+    Ok(Json::string("leaked"))
+}
+
+fn secret_async(_ctx: &AsyncCtx, _args: &Json) -> Result<Json, CommandError> {
     Ok(Json::string("leaked"))
 }
 
@@ -34,6 +38,7 @@ pub fn run() -> u32 {
         .command("greet", greet).allow("greet")
         .command("emit", emit).allow("emit")
         .command("secret", secret)
+        .command_async("secret.async", secret_async)
         .allow("missing");
     let ok = String::from("{\"id\":\"r1\",\"ok\":true,\"data\":\"Hello, Ada!\"}");
     let cases: &[(&[u8], u32, &[u8], u32, String)] = &[
@@ -50,6 +55,8 @@ pub fn run() -> u32 {
         (b"long://app", MAIN, b"{\"id\":\"r2\",\"cmd\":\"nope\"}", 200, String::from("{\"id\":\"r2\",\"ok\":false,\"error\":{\"code\":\"unknown_command\",")),
         (b"long://app", MAIN, b"{\"id\":\"r3\",\"cmd\":\"missing\"}", 200, String::from("{\"id\":\"r3\",\"ok\":false,\"error\":{\"code\":\"unknown_command\",")),
         (b"long://app", MAIN, b"{\"id\":\"r4\",\"cmd\":\"secret\"}", 200, String::from("{\"id\":\"r4\",\"ok\":false,\"error\":{\"code\":\"permission_denied\",")),
+        (b"long://app", MAIN, b"{\"id\":\"r4a\",\"cmd\":\"secret.async\"}", 200, String::from("{\"id\":\"r4a\",\"ok\":false,\"error\":{\"code\":\"permission_denied\",")),
+        (b"long://other", MAIN, b"{\"id\":\"r4b\",\"cmd\":\"secret.async\"}", 403, refused("origin_denied")),
         (b"long://app", MAIN, b"{\"id\":\"r5\",\"cmd\":\"greet\",\"args\":{}}", 200, String::from("{\"id\":\"r5\",\"ok\":false,\"error\":{\"code\":\"bad_args\",")),
     ];
     let mut failed = 0;

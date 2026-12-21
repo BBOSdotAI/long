@@ -1,15 +1,14 @@
-// Drives every IPC case against the Rattle runtime, then reports with `test.done`.
+// Drives sync & async IPC cases against the Rattle runtime, then reports with `test.done`.
 const long = window.__long;
 const results = [];
 const expect = (name, ok, detail) => results.push({ name, ok: !!ok, detail: String(detail ?? '') });
 
-// The subframe posts what its own fetch to long://ipc/ got; a silent frame shows up as missing.
 const fromFrame = new Promise((resolve) => {
   window.addEventListener('message', (event) => resolve(event.data));
   setTimeout(() => resolve({ status: 'missing' }), 5000);
 });
 
-async function raw(body) { // bypasses the bridge, to send what it never would
+async function raw(body) {
   const response = await fetch('long://ipc/', { method: 'POST', referrerPolicy: 'unsafe-url', body });
   let json = null;
   try { json = await response.json(); } catch (e) { /* not JSON */ }
@@ -20,8 +19,22 @@ async function failure(cmd, args) {
   try { await long.invoke(cmd, args); return { code: 'no error' }; } catch (e) { return e; }
 }
 
+async function runReloadPhase() {
+  const prior = JSON.parse(sessionStorage.getItem('e2e_results') || '[]');
+  for (const item of prior) results.push(item);
+  await new Promise((r) => setTimeout(r, 350));
+  const reply = await long.invoke('greet', { name: 'reloaded' });
+  expect('stale async close_window aborted on reload', reply === 'Hello, reloaded!', reply);
+  // Queue slow async jobs right before closing to exercise shutdown cancellation + worker join.
+  for (let i = 0; i < 6; i++) long.invoke('slow.echo', { ms: 200, text: `q${i}` }).catch(() => {});
+  await long.invoke('test.done', results);
+}
+
 async function run() {
-  if ((await long.invoke('test.mode')) === 'crash') { await long.invoke('test.panic'); return; }
+  if (location.search === '?reloaded') { await runReloadPhase(); return; }
+  const m = await long.invoke('test.mode');
+  if (m === 'crash') { await long.invoke('test.panic'); return; }
+  if (m === 'crash-async') { await long.invoke('test.panic.async'); return; }
 
   expect('greet', (await long.invoke('greet', { name: 'Ada' })) === 'Hello, Ada!');
   expect('handler Err', (await failure('greet', {})).code === 'bad_args');
@@ -44,6 +57,46 @@ async function run() {
   const message = JSON.parse(await tick);
   expect('emit', message.event === 'tick' && message.payload.n === 1, JSON.stringify(message));
 
+  // Async non-blocking + mid-flight progress emit.
+  const steps = [];
+  let slowFinished = false;
+  const stopProgress = long.listen((rawMsg) => {
+    const parsed = JSON.parse(rawMsg);
+    if (parsed.event === 'progress') steps.push(parsed.payload.step);
+  });
+  const slowPromise = long.invoke('slow.echo', { ms: 210, progress: true, text: 'done' }).then((val) => {
+    slowFinished = true;
+    return val;
+  });
+  let syncBeforeSlow = 0;
+  for (let i = 0; i < 10; i++) {
+    if ((await long.invoke('greet', { name: `n${i}` })) === `Hello, n${i}!` && !slowFinished) syncBeforeSlow++;
+  }
+  const slowReply = await slowPromise;
+  stopProgress();
+  expect('async non-blocking sync IPC', syncBeforeSlow === 10 && slowReply === 'done', `${syncBeforeSlow}/${slowReply}`);
+  expect('async progress emit ordered', steps.join(',') === '1,2,3', steps.join(','));
+
+  // RTv2#8 saturation: > 64 slow jobs get busy while sync IPC + assets keep succeeding (no 503).
+  const burst = [];
+  for (let i = 0; i < 72; i++) burst.push(long.invoke('slow.echo', { ms: 120, text: `b${i}` }).then(() => 'ok', (e) => e.code || 'err'));
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const syncDuringBurst = await long.invoke('greet', { name: 'burst' });
+  const assetOk = await new Promise((resolve) => {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'long://app/index.html?burst=1';
+    link.onload = () => resolve(true);
+    link.onerror = () => resolve(false);
+    document.head.appendChild(link);
+  });
+  const outcomes = await Promise.all(burst);
+  const busyCount = outcomes.filter((o) => o === 'busy').length;
+  const transportErrs = outcomes.filter((o) => o !== 'ok' && o !== 'busy').length;
+  expect('async saturation busy without 503',
+    busyCount >= 1 && transportErrs === 0 && syncDuringBurst === 'Hello, burst!' && assetOk,
+    `busy=${busyCount},err=${transportErrs},sync=${syncDuringBurst},asset=${assetOk}`);
+
   expect('CSP blocks inline script', window.inlineRan !== true);
   let evalRan = false;
   try { eval('evalRan = true'); } catch (e) { /* refused by CSP */ }
@@ -56,9 +109,14 @@ async function run() {
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect('navigation blocked', location.href.startsWith('long://app/'), location.href);
 
-  expect('still alive', (await long.invoke('greet', { name: 'again' })) === 'Hello, again!');
+  // RTv2#3: launch slow.close, reload mid-flight, verify reloaded page stays open.
+  sessionStorage.setItem('e2e_results', JSON.stringify(results));
+  long.invoke('slow.close', { ms: 250 }).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  location.href = 'long://app/index.html?reloaded';
 }
 
-run()
-  .catch((e) => expect('no exception', false, e && e.stack))
-  .finally(() => long.invoke('test.done', results));
+run().catch((e) => {
+  expect('no exception', false, (e && (e.stack || e.message)) || JSON.stringify(e));
+  long.invoke('test.done', results);
+});

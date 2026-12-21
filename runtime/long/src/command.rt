@@ -1,8 +1,21 @@
+use crate::sys::{check, post_task};
 use ipc_protocol::{Json, event_message};
+use lng_sys::lng_webview_post_message;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// A command handler. ABI v0 handlers are sync and run on the main thread. Return `Err` for any
-/// expected failure: a panic is not caught, it ends the process (Rattle has no unwinding).
+/// A sync command handler executed on the main thread. Return `Err` for expected failures:
+/// a panic is not caught and ends the process (Rattle has no unwinding).
 pub type Command = fn(&mut Ctx, &Json) -> Result<Json, CommandError>;
+
+/// An async command handler executed on the bounded worker thread pool.
+pub type AsyncCommand = fn(&AsyncCtx, &Json) -> Result<Json, CommandError>;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Handler {
+    Sync(Command),
+    Async(AsyncCommand),
+}
 
 /// Reaches the page as `{"ok":false,"error":{"code","message"}}`.
 #[derive(Drop)]
@@ -17,7 +30,7 @@ impl CommandError {
     }
 }
 
-/// What a command can do besides answering. Both take effect after the reply is sent.
+/// What a sync command can do besides answering. Both take effect after the reply is sent.
 #[derive(Drop)]
 pub struct Ctx {
     pub(crate) outbox: Vec<String>,
@@ -25,8 +38,7 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// Sends `{"event":event,"payload":payload}` to the listeners of the calling page. It is
-    /// dropped if the page navigated away in the meantime.
+    /// Sends `{"event":event,"payload":payload}` to the listeners of the calling page.
     pub fn emit(&mut self, event: &str, payload: &Json) {
         self.outbox.push(event_message(event, payload));
     }
@@ -34,5 +46,53 @@ impl Ctx {
     /// Closes the window, which ends the app once its handles are gone.
     pub fn close_window(&mut self) {
         self.close = true;
+    }
+}
+
+#[derive(Drop)]
+struct EmitTask {
+    webview: u64,
+    generation: u64,
+    message: String,
+}
+
+extern "C" fn on_emit(user: *mut c_void, cancelled: u32) {
+    let task = unsafe { Box::from_raw(user as *mut EmitTask) };
+    if cancelled != 0 {
+        return;
+    }
+    check(
+        "lng_webview_post_message",
+        lng_webview_post_message(task.webview, task.generation, task.message.as_bytes()),
+    );
+}
+
+/// Context passed to an `AsyncCommand` on a worker thread. Carries only handle IDs (no `*mut App`).
+#[derive(Drop)]
+pub struct AsyncCtx {
+    pub(crate) webview: u64,
+    pub(crate) window: u64,
+    pub(crate) generation: u64,
+    pub(crate) close: AtomicBool,
+}
+
+impl AsyncCtx {
+    /// Streams a progress event immediately to the calling page at its captured generation (RT#5).
+    pub fn emit(&self, event: &str, payload: &Json) {
+        let task = Box::new(EmitTask {
+            webview: self.webview,
+            generation: self.generation,
+            message: event_message(event, payload),
+        });
+        let _ = post_task(on_emit, task);
+    }
+
+    /// Requests closing the calling window after the reply succeeds (`rc == LNG_OK`).
+    pub fn close_window(&self) {
+        self.close.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn should_close(&self) -> bool {
+        self.close.load(Ordering::SeqCst)
     }
 }

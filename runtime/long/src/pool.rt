@@ -1,0 +1,172 @@
+//! Bounded worker thread pool for off-main-thread async commands.
+//! Capped strictly below C's `lng__max_pending` (256) so sync IPC and asset loads never starve.
+
+use crate::command::{AsyncCommand, AsyncCtx};
+use crate::events::close_window;
+use crate::sys::{header, post_task, try_respond};
+use ipc_protocol::{Json, error_reply, ok_reply};
+use lng_sys::LNG_OK;
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+
+pub(crate) const DEFAULT_WORKERS: usize = 4;
+pub(crate) const MAX_WORKERS: usize = 32;
+pub(crate) const DEFAULT_MAX_IN_FLIGHT: usize = 64;
+
+#[derive(Drop)]
+pub(crate) struct AsyncJob {
+    pub handler: AsyncCommand,
+    pub ctx: AsyncCtx,
+    pub request_id: u64,
+    pub origin: String,
+    pub req_id: String,
+    pub args: Json,
+}
+
+#[derive(Drop)]
+struct QueueState {
+    stopping: bool,
+    in_flight: usize,
+    max_in_flight: usize,
+    queue: VecDeque<AsyncJob>,
+}
+
+type SharedPool = Arc<(Mutex<QueueState>, Condvar)>;
+
+fn release_slot(shared: &SharedPool) {
+    let (lock, _) = &**shared;
+    let mut guard = lock.lock();
+    if guard.in_flight > 0 {
+        guard.in_flight -= 1;
+    }
+}
+
+#[derive(Drop)]
+struct Completion {
+    shared: SharedPool,
+    request_id: u64,
+    window: u64,
+    origin: String,
+    body: String,
+    close: bool,
+}
+
+extern "C" fn on_complete(user: *mut c_void, cancelled: u32) {
+    let item = unsafe { Box::from_raw(user as *mut Completion) };
+    if cancelled == 0 {
+        let rc = if !item.origin.is_empty() {
+            let headers = [header("Access-Control-Allow-Origin", &item.origin)];
+            try_respond(item.request_id, 200, "application/json", &headers, item.body.as_bytes())
+        } else {
+            try_respond(item.request_id, 200, "application/json", &[], item.body.as_bytes())
+        };
+        // RT#5 / RTv2#3: abort post-reply close if the page reloaded before completion (`LNG_E_GONE`).
+        if rc == LNG_OK && item.close && item.window != 0 {
+            close_window(item.window);
+        }
+    }
+    release_slot(&item.shared);
+}
+
+#[derive(Drop)]
+pub(crate) struct WorkerPool {
+    shared: SharedPool,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl WorkerPool {
+    pub(crate) fn new(worker_count: usize, max_in_flight: usize) -> WorkerPool {
+        let count = if worker_count == 0 {
+            1
+        } else if worker_count > MAX_WORKERS {
+            MAX_WORKERS
+        } else {
+            worker_count
+        };
+        let cap = if max_in_flight == 0 {
+            DEFAULT_MAX_IN_FLIGHT
+        } else if max_in_flight > 128 {
+            128
+        } else {
+            max_in_flight
+        };
+        let shared: SharedPool = Arc::new((
+            Mutex::new(QueueState {
+                stopping: false,
+                in_flight: 0,
+                max_in_flight: cap,
+                queue: VecDeque::new(),
+            }),
+            Condvar::new(),
+        ));
+        let mut workers = Vec::new();
+        for _ in 0..count {
+            let shared_ref = Arc::clone(&shared);
+            workers.push(thread::spawn(move || worker_loop(shared_ref)));
+        }
+        WorkerPool { shared, workers }
+    }
+
+    pub(crate) fn submit(&self, job: AsyncJob) -> bool {
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock.lock();
+        if guard.stopping || guard.in_flight >= guard.max_in_flight {
+            return false;
+        }
+        guard.in_flight += 1;
+        guard.queue.push_back(job);
+        drop(guard);
+        cvar.notify_one();
+        true
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        let (lock, cvar) = &*self.shared;
+        let mut guard = lock.lock();
+        guard.stopping = true;
+        guard.in_flight = guard.in_flight.saturating_sub(guard.queue.len());
+        guard.queue.clear();
+        drop(guard);
+        cvar.notify_all();
+        while let Some(worker) = self.workers.pop() {
+            worker.join();
+        }
+    }
+}
+
+fn worker_loop(shared: SharedPool) {
+    let (lock, cvar) = &*shared;
+    loop {
+        let mut guard = lock.lock();
+        while guard.queue.is_empty() && !guard.stopping {
+            guard = cvar.wait(guard);
+        }
+        let job = match guard.queue.pop_front() {
+            Some(job) => job,
+            None => break,
+        };
+        drop(guard);
+        execute_job(job, Arc::clone(&shared));
+    }
+}
+
+fn execute_job(job: AsyncJob, shared: SharedPool) {
+    let body = match (job.handler)(&job.ctx, &job.args) {
+        Ok(data) => ok_reply(&job.req_id, &data),
+        Err(error) => error_reply(Some(&job.req_id), &error.code, &error.message),
+    };
+    let close = job.ctx.should_close();
+    let completion = Box::new(Completion {
+        shared: Arc::clone(&shared),
+        request_id: job.request_id,
+        window: job.ctx.window,
+        origin: job.origin,
+        body,
+        close,
+    });
+    if !post_task(on_complete, completion) {
+        release_slot(&shared);
+    }
+}

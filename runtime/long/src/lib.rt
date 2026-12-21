@@ -11,8 +11,9 @@ pub mod assets;
 mod command;
 mod events;
 pub mod ipc;
+mod pool;
 mod sys;
 
 pub use app::{App, Asset};
-pub use command::{Command, CommandError, Ctx};
+pub use command::{AsyncCommand, AsyncCtx, Command, CommandError, Ctx};
 pub use ipc_protocol::{Json, to_json};
