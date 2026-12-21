@@ -31,6 +31,10 @@ static void on_event(const LngEvent *event, void *user) {
     case LNG_EV_APP_READY: {
         ready_events++;
         const uint8_t title[] = "loop-test";
+        CHECK(lng_window_create(&(LngWindowOptions){.title = title, .title_len = sizeof title - 1, .width = 32768},
+                                &window) == LNG_E_INVALID);
+        CHECK(lng_window_create(&(LngWindowOptions){.title = title, .title_len = sizeof title - 1, .height = 40000},
+                                &window) == LNG_E_INVALID);
         CHECK(lng_window_create(&(LngWindowOptions){.title = title, .title_len = sizeof title - 1,
                                                     .flags = LNG_WINDOW_VISIBLE},
                                 &window) == LNG_OK);

@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from 'react';
-import { invoke, LongError } from '@long/api';
+import { invoke, LongError } from '@long-apps/api';
 
 export function App() {
   const [name, setName] = useState('');

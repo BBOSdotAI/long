@@ -20,6 +20,8 @@ static const char INDEX[] =
     "  location.href = 'https://blocked.example/';\n"
     "  await new Promise((r) => setTimeout(r, 300));\n"
     "  await call('after-nav', location.href);\n"
+    "  location.hash = '#/settings';\n"
+    "  if ((await call('hash-echo', location.hash)) !== '#/settings') throw new Error('hash');\n"
     "  call('hold');\n"
     "  await call('reload-me');\n"
     "})().catch((e) => call('error', String(e)));\n"

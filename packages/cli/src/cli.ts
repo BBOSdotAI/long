@@ -11,7 +11,7 @@ import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 // shortcut: the CLI drives the Long checkout it lives in (runtime/, platform/, examples/react);
-// publishing @long/cli needs those packaged with it.
+// publishing @long-apps/cli needs those packaged with it.
 const LONG_ROOT = resolve(import.meta.dirname, '../../..');
 const OUT_ROOT = join(homedir(), 'long-build', 'apps');
 const RESERVED = new Set(['long', 'bundle', 'permissions', 'ipc_protocol', 'lng_sys', 'core', 'std', 'alloc', 'os', 'access', 'heap', 'global']);
@@ -89,9 +89,9 @@ function init(target: string): void {
   const pkgPath = join(dir, 'package.json');
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
   pkg.name = basename(dir);
-  // shortcut: @long/* are not on npm yet, so a new app links this checkout's packages.
-  pkg.dependencies['@long/api'] = `link:${join(LONG_ROOT, 'packages/api')}`;
-  pkg.devDependencies['@long/cli'] = `link:${join(LONG_ROOT, 'packages/cli')}`;
+  // shortcut: @long-apps/* are not on npm yet, so a new app links this checkout's packages.
+  pkg.dependencies['@long-apps/api'] = `link:${join(LONG_ROOT, 'packages/api')}`;
+  pkg.devDependencies['@long-apps/cli'] = `link:${join(LONG_ROOT, 'packages/cli')}`;
   writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
   appName(dir);
   console.log(`long: created ${dir}\n  cd ${target} && pnpm install && pnpm long dev`);

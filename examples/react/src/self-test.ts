@@ -1,6 +1,6 @@
 // Test builds only: uses the page like a person would, then hands the results to the test-only
 // command `long.test.report`, which prints them and closes the window (RT#10).
-import { invoke, LongError } from '@long/api';
+import { invoke, LongError } from '@long-apps/api';
 
 async function waitFor<T>(read: () => T | null | undefined, what: string): Promise<T> {
   for (let i = 0; i < 100; i++) {

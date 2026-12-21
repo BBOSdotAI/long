@@ -194,7 +194,7 @@ importers:
 
   examples/react:
     dependencies:
-      '@long/api':
+      '@long-apps/api':
         specifier: workspace:*
         version: link:../../packages/api
       react:
@@ -204,7 +204,7 @@ importers:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
     devDependencies:
-      '@long/cli':
+      '@long-apps/cli':
         specifier: workspace:*
         version: link:../../packages/cli
       '@types/react':

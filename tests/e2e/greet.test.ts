@@ -2,7 +2,8 @@
 // Runs in WSL/Linux with the Rattle toolchain: npm run test:e2e
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
@@ -18,8 +19,8 @@ function long(...args: string[]): void {
 }
 
 /** Runs a command under xvfb with a hard timeout and returns the app's test report. */
-function report(command: string[]): Record<string, unknown> {
-  const result = spawnSync('timeout', [...gui, ...command], { cwd: example, encoding: 'utf8' });
+function report(command: string[], cwd = example): Record<string, unknown> {
+  const result = spawnSync('timeout', [...gui, ...command], { cwd, encoding: 'utf8' });
   const output = `${result.stdout}${result.stderr}`;
   assert.equal(result.status, 0, `exit ${result.status}:\n${output}`);
   const line = output.split('\n').find((text) => text.startsWith('long-test-report: '));
@@ -60,4 +61,18 @@ test('release build: no dev origin, no test command', () => {
   for (const file of readdirSync(assets)) {
     assert.equal(readFileSync(join(assets, file), 'utf8').includes('long.test.report'), false, `${file} has test code`);
   }
+});
+
+test('init: scaffolded app runs long dev --self-test outside the repo', (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'long-init-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const appDir = join(tmp, 'my-app');
+  const initRes = spawnSync(process.execPath, [cli, 'init', appDir], { cwd: tmp, stdio: 'inherit' });
+  assert.equal(initRes.status, 0, 'long init failed');
+  const installRes = spawnSync('pnpm', ['install'], { cwd: appDir, stdio: 'inherit' });
+  assert.equal(installRes.status, 0, 'pnpm install failed');
+  assert.deepEqual(report([process.execPath, cli, 'dev', '--port', '5198', '--self-test'], appDir), {
+    ...expected,
+    origin: 'http://localhost:5198',
+  });
 });

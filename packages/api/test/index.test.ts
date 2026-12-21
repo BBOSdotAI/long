@@ -1,4 +1,4 @@
-// Unit tests of @long/api against a test bridge (pure TS logic; the real bridge is covered by e2e).
+// Unit tests of @long-apps/api against a test bridge (pure TS logic; the real bridge is covered by e2e).
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { invoke, listen, LongError } from '../src/index.ts';

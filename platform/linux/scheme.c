@@ -55,6 +55,12 @@ static const char *header(WebKitURISchemeRequest *request, const char *name) {
     return value ? value : "";
 }
 
+static int same_page_ignoring_fragment(const char *referer, const char *page) {
+    if (!referer || !page || !*referer) return 0;
+    size_t len = strcspn(page, "#");
+    return len > 0 && strlen(referer) == len && memcmp(referer, page, len) == 0;
+}
+
 static void on_request(WebKitURISchemeRequest *request, gpointer unused) {
     (void)unused;
     const char *uri = webkit_uri_scheme_request_get_uri(request);
@@ -91,7 +97,7 @@ static void on_request(WebKitURISchemeRequest *request, gpointer unused) {
     const char *origin = header(request, "Origin");
     lng__queue_event(&(LngEvent){
         .kind = ipc ? LNG_EV_IPC_MESSAGE : LNG_EV_SCHEME_REQUEST, .handle = webview->handle, .id = id,
-        .generation = webview->generation, .flags = ipc && page && strcmp(frame, page) == 0 ? LNG_F_MAIN_FRAME : 0,
+        .generation = webview->generation, .flags = ipc && same_page_ignoring_fragment(frame, page) ? LNG_F_MAIN_FRAME : 0,
         .uri = (const uint8_t *)frame, .uri_len = strlen(frame),
         .origin = (const uint8_t *)origin, .origin_len = strlen(origin),
         .method = (const uint8_t *)method, .method_len = strlen(method),

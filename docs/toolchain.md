@@ -11,7 +11,9 @@ Long builds its backend with the Rattle compiler from upstream `anthropics/rattl
 | Bazelisk | `v1.25.0` |
 | Distro | Ubuntu 24.04 (WSL2 on Windows 11) |
 | WebKitGTK | >= 2.40 (`libwebkit2gtk-4.1-dev`) |
-| npm scope | `@long` (to be claimed; `long`, `long-cli` are taken) |
+| npm scope | `@long-apps` (`@long` is already owned on npm; `@long-apps/api` and `@long-apps/cli` verified free) |
+| Release archive | `rattle-toolchain-3237c1496bb7.tar.xz` (`toolchain-3237c1496bb7` GitHub Release) |
+| Archive SHA-256 | `1e5c2254754409134ecd21b1be08b850fb1e2a052a402a6d07973ba4e367ac50` |
 
 ## Requirements
 

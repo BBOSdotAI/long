@@ -66,6 +66,10 @@ void harness_on_ipc(const LngEvent *event) {
     } else if (strcmp(cmd, "after-nav") == 0) {
         harness.after_nav = strcmp(args, "\"long://app/index.html\"") == 0;
         reply(event, id, "null");
+    } else if (strcmp(cmd, "hash-echo") == 0) {
+        CHECK((event->flags & LNG_F_MAIN_FRAME) != 0);
+        harness.hash_main_frame = 1;
+        reply(event, id, args);
     } else if (strcmp(cmd, "frame-report") == 0) {
         harness.frame_reports++;
         harness.frame_had_bridge = strcmp(args, "{\"bridge\":\"undefined\"}") != 0;
@@ -101,6 +105,7 @@ void harness_final_checks(void) {
     CHECK(harness.pushed);
     CHECK(harness.big_refused);
     CHECK(harness.after_nav && harness.denied_navigations >= 1);
+    CHECK(harness.hash_main_frame == 1);
     CHECK(harness.frame_reports >= 1 && !harness.frame_had_bridge); /* the second page loads the frames again */
     CHECK(harness.cross_origin_requests >= 1 && !harness.cross_had_bridge);
     CHECK(harness.held_reply_gone && harness.stale_post_gone && harness.second_page);

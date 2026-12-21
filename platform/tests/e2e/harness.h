@@ -12,7 +12,7 @@ typedef struct {
     uint64_t window, webview;
     int echoed, counted, pushed, big_refused, after_nav, second_page, done;
     int frame_reports, frame_had_bridge, cross_origin_requests, cross_had_bridge, main_frame_flags;
-    int denied_navigations, navigation_events, held_reply_gone, stale_post_gone;
+    int denied_navigations, navigation_events, held_reply_gone, stale_post_gone, hash_main_frame;
     uint64_t held_request, held_generation;
 } Harness;
 

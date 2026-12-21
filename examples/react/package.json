@@ -7,12 +7,12 @@
     "build": "long build"
   },
   "dependencies": {
-    "@long/api": "workspace:*",
+    "@long-apps/api": "workspace:*",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@long/cli": "workspace:*",
+    "@long-apps/cli": "workspace:*",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",

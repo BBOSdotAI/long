@@ -1,5 +1,5 @@
 {
-  "name": "@long/cli",
+  "name": "@long-apps/cli",
   "version": "0.1.0",
   "description": "Create, run and build Long apps.",
   "private": true,

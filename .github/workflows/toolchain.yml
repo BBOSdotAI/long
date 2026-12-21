@@ -1,0 +1,72 @@
+name: toolchain
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download and verify pinned toolchain archive
+        run: |
+          set -euo pipefail
+          URL="https://github.com/${{ github.repository }}/releases/download/toolchain-3237c1496bb7/rattle-toolchain-3237c1496bb7.tar.xz"
+          curl -fsSL -o /tmp/toolchain.tar.xz "$URL"
+
+          # Verify archive SHA-256 from git-tracked docs/toolchain.md BEFORE extraction (RTv2#5).
+          EXPECTED=$(sed -n 's/^| Archive SHA-256 | `\([0-9a-f]\{64\}\)` |$/\1/p' docs/toolchain.md)
+          if [[ ! $EXPECTED =~ ^[0-9a-f]{64}$ ]]; then
+            echo "missing Archive SHA-256 in docs/toolchain.md" >&2
+            exit 1
+          fi
+          printf '%s  /tmp/toolchain.tar.xz\n' "$EXPECTED" | sha256sum -c --strict -
+
+          # Reject symlinks, hardlinks, special files, absolute paths, and '..' traversal before extracting.
+          LIST=$(tar -tvJf /tmp/toolchain.tar.xz)
+          if grep -Eq '^[^-d]' <<<"$LIST"; then
+            echo "archive contains non-regular or link entries" >&2
+            exit 1
+          fi
+          NAMES=$(tar -tJf /tmp/toolchain.tar.xz)
+          if grep -Eq '(^/|(^|/)\.\.(/|$))' <<<"$NAMES"; then
+            echo "archive contains unsafe paths" >&2
+            exit 1
+          fi
+
+          rm -rf /tmp/tc && mkdir -p /tmp/tc
+          tar --no-same-owner --no-same-permissions -xJf /tmp/toolchain.tar.xz -C /tmp/tc
+
+          if [[ -n "$(find /tmp/tc ! -type f ! -type d)" ]]; then
+            echo "extracted tree contains non-regular files" >&2
+            exit 1
+          fi
+
+          # Overwrite SHA256SUMS from git-tracked docs/toolchain.md and verify exact 44+1 file set.
+          grep -E '^[0-9a-f]{64}  \./' docs/toolchain.md > /tmp/tc/SHA256SUMS
+          test "$(wc -l < /tmp/tc/SHA256SUMS)" -eq 44
+          (cd /tmp/tc && sha256sum -c --strict --quiet SHA256SUMS)
+          test "$(find /tmp/tc -type f | wc -l)" -eq 45
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push toolchain image
+        run: |
+          docker buildx build \
+            --build-context toolchain=/tmp/tc \
+            -f ci/toolchain.Dockerfile \
+            -t ghcr.io/bbosdotai/long-toolchain:3237c1496bb7 \
+            --push ci

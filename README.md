@@ -25,10 +25,10 @@ Start a new app with `node packages/cli/src/cli.ts init ~/my-app` from the repo 
 
 ## Writing an app
 
-The frontend calls commands through `@long/api`:
+The frontend calls commands through `@long-apps/api`:
 
 ```ts
-import { invoke, listen, LongError } from '@long/api';
+import { invoke, listen, LongError } from '@long-apps/api';
 
 const greeting = await invoke<string>('greet', { name: 'Ada' }); // rejects with a LongError
 const stop = listen<{ n: number }>('tick', (payload) => console.log(payload.n));
@@ -50,7 +50,7 @@ See [docs/runtime.md](docs/runtime.md) for commands, errors, the CSP, the naviga
 |---|---|
 | `platform/` | `long-platform`, the C layer over GTK + WebKitGTK ([ABI](docs/abi/long-platform.md)) |
 | `runtime/` | Rattle runtime: `ipc-protocol`, `permissions`, `long`, and the build scripts |
-| `packages/api`, `packages/cli` | `@long/api` (`invoke`, `listen`) and `@long/cli` (`long init/dev/build`) |
+| `packages/api`, `packages/cli` | `@long-apps/api` (`invoke`, `listen`) and `@long-apps/cli` (`long init/dev/build`) |
 | `examples/` | `react` (template and MVP), `greet` (no frontend build step) |
 | `tests/e2e` | MVP end to end: test, dev and release builds of the React example |
 | `spike/` | Phase 1 FFI spikes and the Rattle CLI build script |
@@ -58,7 +58,7 @@ See [docs/runtime.md](docs/runtime.md) for commands, errors, the CSP, the naviga
 ## Tests
 
 ```bash
-pnpm typecheck && pnpm test               # TS: types and @long/api unit tests
+pnpm typecheck && pnpm test               # TS: types and @long-apps/api unit tests
 make -C platform check                    # C: unit, loop and WebKit e2e (also ASAN=1, RELEASE=1)
 bash runtime/tests/run.sh                 # Rattle: protocol, permissions, assets, IPC, e2e, crash
 pnpm test:e2e                             # MVP: React -> invoke -> Rattle, dev origin, release checks
@@ -73,4 +73,4 @@ CI (`.github/workflows/ci.yml`) runs all of them in the image from `ci/toolchain
 - **Pinned toolchain.** Rattle is pinned to one upstream commit and checked by SHA-256 ([toolchain](docs/toolchain.md)). It is an experimental language, and upstream is not maintained for Long.
 - **Linux only.** Windows and macOS wait for the Rattle fork's PE and Mach-O backends.
 - **A panic is a crash.** A panic in Rattle code, a command included, ends the process (SIGILL) after one log line. Commands should return `Err`.
-- **MVP scope.** One window and one WebView. Commands are sync and run on the main thread. There are no dialogs, menus, tray icons or packaging yet. `@long/*` is not on npm: the CLI works from this checkout.
+- **MVP scope.** One window and one WebView. Commands are sync and run on the main thread. There are no dialogs, menus, tray icons or packaging yet. `@long-apps/*` is not on npm: the CLI works from this checkout.

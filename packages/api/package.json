@@ -1,5 +1,5 @@
 {
-  "name": "@long/api",
+  "name": "@long-apps/api",
   "version": "0.1.0",
   "description": "Call Rattle commands from a Long app's frontend.",
   "private": true,

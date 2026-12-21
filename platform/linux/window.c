@@ -36,6 +36,8 @@ int32_t lng_window_create(const LngWindowOptions *options, uint64_t *out_window)
     if (!lng__valid_text(options->title, options->title_len)) return lng__fail(LNG_E_INVALID, "title is not UTF-8 text");
     if (options->flags & ~(LNG_WINDOW_RESIZABLE | LNG_WINDOW_VISIBLE) || options->reserved)
         return lng__fail(LNG_E_INVALID, "unknown window flags");
+    if (options->width > 32767 || options->height > 32767)
+        return lng__fail(LNG_E_INVALID, "size %ux%u out of range", options->width, options->height);
 
     LngWindow *window = g_new0(LngWindow, 1);
     window->handle = lng__handle_add(LNG_KIND_WINDOW, window);
