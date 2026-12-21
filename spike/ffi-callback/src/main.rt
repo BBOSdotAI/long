@@ -1,0 +1,34 @@
+//! Spike A: Rattle calls C, and C calls back into Rattle through a function pointer.
+//! Exits with the number of the first check that fails.
+
+use std::ffi::{c_char, c_int};
+
+type Callback = extern "C" fn(c_int) -> c_int;
+
+unsafe extern "C" {
+    fn strlen(text: *const c_char) -> usize;
+
+    safe fn spike_add(a: c_int, b: c_int) -> c_int;
+
+    safe fn spike_call_back(callback: Callback, value: c_int) -> c_int;
+}
+
+extern "C" fn double(value: c_int) -> c_int {
+    value * 2
+}
+
+fn main() -> u8 {
+    let text = b"hello\0";
+    if unsafe { strlen(text.as_ptr() as *const c_char) } != 5 {
+        return 1;
+    }
+    if spike_add(2, 3) != 5 {
+        return 2;
+    }
+    // C adds 1 to what the Rattle callback returns.
+    if spike_call_back(double, 20) != 41 {
+        return 3;
+    }
+    println!("spike A ok");
+    0
+}

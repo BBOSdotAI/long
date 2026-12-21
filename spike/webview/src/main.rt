@@ -1,0 +1,169 @@
+//! Spike D: Rattle drives a WebKitWebView. A `long://` scheme serves the page and answers
+//! `fetch` POSTs to `long://ipc/`; a navigation policy blocks one URL; a script message handler
+//! is the comparison channel and reports JS errors. Exits with the number of the first failed check.
+
+mod ffi;
+
+use ffi::*;
+use std::ffi::c_int;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const ROUNDTRIPS: u32 = 1000;
+
+const PAGE: &[u8] = b"<!doctype html><html><body><p>long spike D</p><script>
+const report = (m) => window.webkit.messageHandlers.long.postMessage(m);
+async function post(body) {
+  const r = await fetch('long://ipc/', { method: 'POST', body });
+  return r.text();
+}
+(async () => {
+  try {
+    const pong = await post('ping');
+    await post('echo:' + pong);
+    for (let i = 0; i < 1000; i++) {
+      const r = await post('n:' + i);
+      if (r !== String(i + 1)) { report('bad:' + i + ':' + r); return; }
+    }
+    report('message-handler-ok');
+    location.href = 'https://blocked.example/';
+    setTimeout(() => post('after-nav:' + location.href), 500);
+  } catch (e) { report('error:' + e); }
+})();
+</script></body></html>";
+
+static PINGS: AtomicU32 = AtomicU32::new(0);
+static ECHOED: AtomicU32 = AtomicU32::new(0);
+static COUNTED: AtomicU32 = AtomicU32::new(0);
+static ORIGIN_OK: AtomicU32 = AtomicU32::new(0);
+static BLOCKED: AtomicU32 = AtomicU32::new(0);
+static STAYED: AtomicU32 = AtomicU32::new(0);
+static MESSAGES: AtomicU32 = AtomicU32::new(0);
+static ERRORS: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn on_scheme(request: Ptr, _data: Ptr) {
+    let path = unsafe { text(webkit_uri_scheme_request_get_path(request)) };
+    let uri = unsafe { text(webkit_uri_scheme_request_get_uri(request)) };
+    let method = unsafe { text(webkit_uri_scheme_request_get_http_method(request)) };
+    if uri.starts_with("long://app/") && path == "/index.html" {
+        respond(request, 200, "text/html", PAGE);
+        return;
+    }
+    if !(uri.starts_with("long://ipc/") && method == "POST") {
+        println!("404 {method} {uri}");
+        respond(request, 404, "text/plain", b"not found");
+        return;
+    }
+
+    let origin = unsafe {
+        let headers = webkit_uri_scheme_request_get_http_headers(request);
+        if headers.is_null() { String::from("<no headers>") } else { text(soup_message_headers_get_one(headers, b"Origin\0".as_ptr() as Text)) }
+    };
+    if origin == "long://app" {
+        ORIGIN_OK.fetch_add(1, Ordering::SeqCst);
+    }
+    let message = body(request);
+    let reply = if message == "ping" {
+        PINGS.fetch_add(1, Ordering::SeqCst);
+        println!("ipc ping, Origin header: {origin:?}");
+        String::from("pong:ping")
+    } else if message == "echo:pong:ping" {
+        ECHOED.fetch_add(1, Ordering::SeqCst);
+        String::from("ok")
+    } else if let Some(number) = message.strip_prefix("n:") {
+        COUNTED.fetch_add(1, Ordering::SeqCst);
+        match number.parse::<u32>() {
+            Ok(n) => format!("{}", n + 1),
+            Err(_) => String::from("nan"),
+        }
+    } else if message.starts_with("after-nav:long://app/") {
+        STAYED.fetch_add(1, Ordering::SeqCst);
+        gtk_main_quit();
+        String::from("bye")
+    } else {
+        println!("unexpected ipc: {message}");
+        ERRORS.fetch_add(1, Ordering::SeqCst);
+        gtk_main_quit();
+        String::from("?")
+    };
+    respond(request, 200, "text/plain", reply.as_bytes());
+}
+
+extern "C" fn on_policy(_view: Ptr, decision: Ptr, kind: c_int, _data: Ptr) -> c_int {
+    if kind != 0 {
+        return 0; // only navigation actions; WebKit decides the rest
+    }
+    let uri = unsafe {
+        let action = webkit_navigation_policy_decision_get_navigation_action(decision);
+        text(webkit_uri_request_get_uri(webkit_navigation_action_get_request(action)))
+    };
+    if uri.starts_with("https://blocked.example") {
+        BLOCKED.fetch_add(1, Ordering::SeqCst);
+        unsafe { webkit_policy_decision_ignore(decision) };
+        return 1;
+    }
+    0
+}
+
+extern "C" fn on_message(_manager: Ptr, result: Ptr, _data: Ptr) {
+    let message = unsafe {
+        let raw = jsc_value_to_string(webkit_javascript_result_get_js_value(result));
+        let message = text(raw);
+        g_free(raw as Ptr);
+        message
+    };
+    println!("message handler: {message}");
+    if message == "message-handler-ok" {
+        MESSAGES.fetch_add(1, Ordering::SeqCst);
+    } else {
+        ERRORS.fetch_add(1, Ordering::SeqCst);
+        gtk_main_quit();
+    }
+}
+
+extern "C" fn give_up(_data: Ptr) -> c_int {
+    println!("timed out");
+    gtk_main_quit();
+    0
+}
+
+fn main() -> u8 {
+    unsafe {
+        gtk_init(0 as *mut c_int, 0 as Ptr);
+        let context = webkit_web_context_get_default();
+        webkit_web_context_register_uri_scheme(context, b"long\0".as_ptr() as Text, on_scheme, 0 as Ptr, 0);
+        let security = webkit_web_context_get_security_manager(context);
+        webkit_security_manager_register_uri_scheme_as_cors_enabled(security, b"long\0".as_ptr() as Text);
+
+        let window = gtk_window_new(0);
+        gtk_window_set_default_size(window, 640, 480);
+        let view = webkit_web_view_new();
+        connect_policy(view, b"decide-policy\0".as_ptr() as Text, on_policy, 0 as Ptr, 0, 0);
+        let manager = webkit_web_view_get_user_content_manager(view);
+        webkit_user_content_manager_register_script_message_handler(manager, b"long\0".as_ptr() as Text);
+        connect_message(manager, b"script-message-received::long\0".as_ptr() as Text, on_message, 0 as Ptr, 0, 0);
+        gtk_container_add(window, view);
+        gtk_widget_show_all(window);
+        webkit_web_view_load_uri(view, b"long://app/index.html\0".as_ptr() as Text);
+        g_timeout_add(60_000, give_up, 0 as Ptr);
+    }
+    gtk_main();
+
+    let checks = [
+        PINGS.load(Ordering::SeqCst) == 1,
+        ECHOED.load(Ordering::SeqCst) == 1,
+        COUNTED.load(Ordering::SeqCst) == ROUNDTRIPS,
+        MESSAGES.load(Ordering::SeqCst) == 1,
+        BLOCKED.load(Ordering::SeqCst) == 1,
+        STAYED.load(Ordering::SeqCst) == 1,
+        ERRORS.load(Ordering::SeqCst) == 0,
+    ];
+    let mut number = 1;
+    for passed in checks {
+        if !passed {
+            return number;
+        }
+        number += 1;
+    }
+    println!("spike D ok; requests with Origin long://app: {}", ORIGIN_OK.load(Ordering::SeqCst));
+    0
+}

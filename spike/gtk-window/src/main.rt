@@ -1,0 +1,123 @@
+//! Spike B: Rattle drives GTK3 directly. Opens a window, closes it from a timer, and checks that
+//! Rattle callbacks ran on the main thread. Also records whether `destroy` re-enters synchronously
+//! when a `delete-event` handler destroys its own window (RT#2).
+//! Exits with the number of the first check that fails.
+
+use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+type Handler2 = extern "C" fn(*mut c_void, *mut c_void);
+type Handler3 = extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int;
+type SourceFn = extern "C" fn(*mut c_void) -> c_int;
+
+unsafe extern "C" {
+    fn gtk_init(argc: *mut c_int, argv: *mut *mut *mut c_char);
+    fn gtk_window_new(kind: c_int) -> *mut c_void;
+    fn gtk_window_set_title(window: *mut c_void, title: *const c_char);
+    fn gtk_widget_show_all(widget: *mut c_void);
+    fn gtk_widget_destroy(widget: *mut c_void);
+    fn gtk_window_close(window: *mut c_void);
+    safe fn gtk_main();
+    safe fn gtk_main_quit();
+    safe fn gtk_main_level() -> c_uint;
+    fn g_timeout_add(interval: c_uint, function: SourceFn, data: *mut c_void) -> c_uint;
+
+    #[link_name = "g_signal_connect_data"]
+    fn connect2(instance: *mut c_void, signal: *const c_char, handler: Handler2, data: *mut c_void, notify: usize, flags: c_int) -> c_ulong;
+    #[link_name = "g_signal_connect_data"]
+    fn connect3(instance: *mut c_void, signal: *const c_char, handler: Handler3, data: *mut c_void, notify: usize, flags: c_int) -> c_ulong;
+
+    safe fn pthread_self() -> usize;
+}
+
+static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
+static DESTROYS: AtomicU32 = AtomicU32::new(0);
+static OFF_THREAD: AtomicU32 = AtomicU32::new(0);
+static IN_DELETE: AtomicU32 = AtomicU32::new(0);
+static DESTROY_INSIDE_DELETE: AtomicU32 = AtomicU32::new(0);
+
+fn on_main_thread() {
+    if pthread_self() as u32 != MAIN_THREAD.load(Ordering::SeqCst) {
+        OFF_THREAD.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+extern "C" fn on_destroy(_widget: *mut c_void, _data: *mut c_void) {
+    on_main_thread();
+    DESTROYS.fetch_add(1, Ordering::SeqCst);
+    if IN_DELETE.load(Ordering::SeqCst) == 1 {
+        DESTROY_INSIDE_DELETE.fetch_add(1, Ordering::SeqCst);
+    }
+    // The heap must work inside a GTK callback.
+    let note = format!("destroy #{}", DESTROYS.load(Ordering::SeqCst));
+    println!("{note}");
+    if DESTROYS.load(Ordering::SeqCst) == 2 {
+        gtk_main_quit();
+    }
+}
+
+extern "C" fn on_delete(widget: *mut c_void, _event: *mut c_void, _data: *mut c_void) -> c_int {
+    on_main_thread();
+    IN_DELETE.store(1, Ordering::SeqCst);
+    unsafe { gtk_widget_destroy(widget) };
+    IN_DELETE.store(0, Ordering::SeqCst);
+    1 // handled: GTK must not destroy it again
+}
+
+extern "C" fn destroy_first(window: *mut c_void) -> c_int {
+    on_main_thread();
+    unsafe { gtk_widget_destroy(window) };
+    0
+}
+
+extern "C" fn close_second(window: *mut c_void) -> c_int {
+    on_main_thread();
+    unsafe { gtk_window_close(window) };
+    0
+}
+
+extern "C" fn give_up(_data: *mut c_void) -> c_int {
+    println!("timed out");
+    gtk_main_quit();
+    0
+}
+
+fn window(title: &[u8]) -> *mut c_void {
+    unsafe {
+        let window = gtk_window_new(0);
+        gtk_window_set_title(window, title.as_ptr() as *const c_char);
+        connect2(window, b"destroy\0".as_ptr() as *const c_char, on_destroy, 0 as *mut c_void, 0, 0);
+        connect3(window, b"delete-event\0".as_ptr() as *const c_char, on_delete, 0 as *mut c_void, 0, 0);
+        gtk_widget_show_all(window);
+        window
+    }
+}
+
+fn main() -> u8 {
+    MAIN_THREAD.store(pthread_self() as u32, Ordering::SeqCst);
+    unsafe { gtk_init(0 as *mut c_int, 0 as *mut *mut *mut c_char) };
+
+    let first = window(b"long spike B 1\0");
+    let second = window(b"long spike B 2\0");
+    unsafe {
+        g_timeout_add(200, destroy_first, first);
+        g_timeout_add(400, close_second, second);
+        g_timeout_add(10_000, give_up, 0 as *mut c_void);
+    }
+    gtk_main();
+
+    if DESTROYS.load(Ordering::SeqCst) != 2 {
+        return 1;
+    }
+    if OFF_THREAD.load(Ordering::SeqCst) != 0 {
+        return 2;
+    }
+    if gtk_main_level() != 0 {
+        return 3;
+    }
+    println!(
+        "spike B ok; destroy re-entered inside delete-event: {}",
+        DESTROY_INSIDE_DELETE.load(Ordering::SeqCst) == 1
+    );
+    0
+}

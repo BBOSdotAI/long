@@ -1,0 +1,93 @@
+//! Spike C: a Rattle-spawned thread posts 1000 tasks to the GTK main loop with `g_idle_add_full`.
+//! Each task must run on the main thread, in order, and may use the heap. Exits with the number
+//! of the first check that fails.
+
+use std::ffi::{c_int, c_uint, c_void};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+
+const TASKS: u32 = 1000;
+
+type SourceFn = extern "C" fn(*mut c_void) -> c_int;
+type Notify = extern "C" fn(*mut c_void);
+
+unsafe extern "C" {
+    fn gtk_init(argc: *mut c_int, argv: *mut c_void);
+    safe fn gtk_main();
+    safe fn gtk_main_quit();
+    fn g_idle_add_full(priority: c_int, function: SourceFn, data: *mut c_void, notify: Notify) -> c_uint;
+    fn g_timeout_add(interval: c_uint, function: SourceFn, data: *mut c_void) -> c_uint;
+    safe fn pthread_self() -> usize;
+}
+
+static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
+static RAN: AtomicU32 = AtomicU32::new(0);
+static FREED: AtomicU32 = AtomicU32::new(0);
+static OFF_THREAD: AtomicU32 = AtomicU32::new(0);
+static OUT_OF_ORDER: AtomicU32 = AtomicU32::new(0);
+
+/// A task's data, boxed on the worker thread and freed on the main thread by `notify`.
+#[derive(Drop)]
+struct Task {
+    index: u32,
+    label: String,
+}
+
+extern "C" fn run_task(data: *mut c_void) -> c_int {
+    if pthread_self() as u32 != MAIN_THREAD.load(Ordering::SeqCst) {
+        OFF_THREAD.fetch_add(1, Ordering::SeqCst);
+    }
+    let task = unsafe { &*(data as *const Task) };
+    if task.index != RAN.load(Ordering::SeqCst) || task.label.len() < 5 {
+        OUT_OF_ORDER.fetch_add(1, Ordering::SeqCst);
+    }
+    if RAN.fetch_add(1, Ordering::SeqCst) + 1 == TASKS {
+        gtk_main_quit();
+    }
+    0 // G_SOURCE_REMOVE
+}
+
+extern "C" fn free_task(data: *mut c_void) {
+    drop(unsafe { Box::from_raw(data as *mut Task) });
+    FREED.fetch_add(1, Ordering::SeqCst);
+}
+
+extern "C" fn give_up(_data: *mut c_void) -> c_int {
+    println!("timed out after {} tasks", RAN.load(Ordering::SeqCst));
+    gtk_main_quit();
+    0
+}
+
+fn main() -> u8 {
+    MAIN_THREAD.store(pthread_self() as u32, Ordering::SeqCst);
+    unsafe {
+        gtk_init(0 as *mut c_int, 0 as *mut c_void);
+        g_timeout_add(30_000, give_up, 0 as *mut c_void);
+    }
+
+    let worker = thread::spawn(|| {
+        let mut index = 0;
+        while index < TASKS {
+            let task = Box::new(Task { index, label: format!("task {index}") });
+            unsafe { g_idle_add_full(200, run_task, Box::into_raw(task) as *mut c_void, free_task) };
+            index += 1;
+        }
+        index
+    });
+    gtk_main();
+
+    if worker.join() != TASKS || RAN.load(Ordering::SeqCst) != TASKS {
+        return 1;
+    }
+    if FREED.load(Ordering::SeqCst) != TASKS {
+        return 2;
+    }
+    if OFF_THREAD.load(Ordering::SeqCst) != 0 {
+        return 3;
+    }
+    if OUT_OF_ORDER.load(Ordering::SeqCst) != 0 {
+        return 4;
+    }
+    println!("spike C ok: {TASKS} tasks ran on the main thread, in order, all freed");
+    0
+}

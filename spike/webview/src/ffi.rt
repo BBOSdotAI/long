@@ -1,0 +1,124 @@
+//! GTK, WebKitGTK 4.1, GLib and libsoup 3 functions that spike D calls. Every GObject is an
+//! opaque `*mut c_void`.
+
+use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
+
+pub type Ptr = *mut c_void;
+pub type Text = *const c_char;
+pub type SchemeFn = extern "C" fn(Ptr, Ptr);
+pub type PolicyFn = extern "C" fn(Ptr, Ptr, c_int, Ptr) -> c_int;
+pub type MessageFn = extern "C" fn(Ptr, Ptr, Ptr);
+pub type SourceFn = extern "C" fn(Ptr) -> c_int;
+
+unsafe extern "C" {
+    pub fn gtk_init(argc: *mut c_int, argv: Ptr);
+    pub fn gtk_window_new(kind: c_int) -> Ptr;
+    pub fn gtk_window_set_default_size(window: Ptr, width: c_int, height: c_int);
+    pub fn gtk_container_add(container: Ptr, child: Ptr);
+    pub fn gtk_widget_show_all(widget: Ptr);
+    pub safe fn gtk_main();
+    pub safe fn gtk_main_quit();
+    pub fn g_timeout_add(interval: c_uint, function: SourceFn, data: Ptr) -> c_uint;
+
+    pub fn g_object_unref(object: Ptr);
+    pub fn g_free(memory: Ptr);
+    pub fn g_bytes_new(data: *const u8, size: usize) -> Ptr;
+    pub fn g_bytes_unref(bytes: Ptr);
+    pub fn g_memory_input_stream_new_from_bytes(bytes: Ptr) -> Ptr;
+    pub fn g_input_stream_read_all(stream: Ptr, buffer: *mut u8, count: usize, read: &mut usize, cancellable: Ptr, error: Ptr) -> c_int;
+
+    #[link_name = "g_signal_connect_data"]
+    pub fn connect_policy(instance: Ptr, signal: Text, handler: PolicyFn, data: Ptr, notify: usize, flags: c_int) -> c_ulong;
+    #[link_name = "g_signal_connect_data"]
+    pub fn connect_message(instance: Ptr, signal: Text, handler: MessageFn, data: Ptr, notify: usize, flags: c_int) -> c_ulong;
+
+    pub fn webkit_web_context_get_default() -> Ptr;
+    pub fn webkit_web_context_register_uri_scheme(context: Ptr, scheme: Text, handler: SchemeFn, data: Ptr, notify: usize);
+    pub fn webkit_web_context_get_security_manager(context: Ptr) -> Ptr;
+    pub fn webkit_security_manager_register_uri_scheme_as_cors_enabled(manager: Ptr, scheme: Text);
+    pub fn webkit_web_view_new() -> Ptr;
+    pub fn webkit_web_view_load_uri(view: Ptr, uri: Text);
+    pub fn webkit_web_view_get_user_content_manager(view: Ptr) -> Ptr;
+    pub fn webkit_user_content_manager_register_script_message_handler(manager: Ptr, name: Text) -> c_int;
+    pub fn webkit_javascript_result_get_js_value(result: Ptr) -> Ptr;
+    pub fn jsc_value_to_string(value: Ptr) -> *mut c_char;
+
+    pub fn webkit_uri_scheme_request_get_path(request: Ptr) -> Text;
+    pub fn webkit_uri_scheme_request_get_uri(request: Ptr) -> Text;
+    pub fn webkit_uri_scheme_request_get_http_method(request: Ptr) -> Text;
+    pub fn webkit_uri_scheme_request_get_http_headers(request: Ptr) -> Ptr;
+    pub fn webkit_uri_scheme_request_get_http_body(request: Ptr) -> Ptr;
+    pub fn webkit_uri_scheme_request_finish_with_response(request: Ptr, response: Ptr);
+    pub fn webkit_uri_scheme_response_new(stream: Ptr, length: i64) -> Ptr;
+    pub fn webkit_uri_scheme_response_set_status(response: Ptr, status: c_uint, reason: Text);
+    pub fn webkit_uri_scheme_response_set_content_type(response: Ptr, mime: Text);
+    pub fn webkit_uri_scheme_response_set_http_headers(response: Ptr, headers: Ptr);
+
+    pub fn soup_message_headers_new(kind: c_int) -> Ptr;
+    pub fn soup_message_headers_append(headers: Ptr, name: Text, value: Text);
+    pub fn soup_message_headers_get_one(headers: Ptr, name: Text) -> Text;
+
+    pub fn webkit_navigation_policy_decision_get_navigation_action(decision: Ptr) -> Ptr;
+    pub fn webkit_navigation_action_get_request(action: Ptr) -> Ptr;
+    pub fn webkit_uri_request_get_uri(request: Ptr) -> Text;
+    pub fn webkit_policy_decision_ignore(decision: Ptr);
+
+    pub fn strlen(text: Text) -> usize;
+}
+
+/// Copies a C string, or gives "" for null.
+pub fn text(pointer: Text) -> String {
+    if pointer.is_null() {
+        return String::new();
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(pointer as *const u8, strlen(pointer)) };
+    match String::from_utf8(bytes.to_vec()) {
+        Ok(text) => text,
+        Err(_) => String::from("<not utf-8>"),
+    }
+}
+
+/// A NUL-terminated copy, for passing to C.
+pub fn c(text: &str) -> Vec<u8> {
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.push(0);
+    bytes
+}
+
+/// Answers a `long://` request with a body, a status and CORS headers.
+pub fn respond(request: Ptr, status: u32, mime: &str, body: &[u8]) {
+    let mime = c(mime);
+    unsafe {
+        let bytes = g_bytes_new(body.as_ptr(), body.len());
+        let stream = g_memory_input_stream_new_from_bytes(bytes);
+        let response = webkit_uri_scheme_response_new(stream, body.len() as i64);
+        webkit_uri_scheme_response_set_status(response, status, 0 as Text);
+        webkit_uri_scheme_response_set_content_type(response, mime.as_ptr() as Text);
+        let headers = soup_message_headers_new(1);
+        soup_message_headers_append(headers, b"Access-Control-Allow-Origin\0".as_ptr() as Text, b"long://app\0".as_ptr() as Text);
+        webkit_uri_scheme_response_set_http_headers(response, headers);
+        webkit_uri_scheme_request_finish_with_response(request, response);
+        g_object_unref(response);
+        g_object_unref(stream);
+        g_bytes_unref(bytes);
+    }
+}
+
+/// Reads a POST body, up to 64 KiB.
+pub fn body(request: Ptr) -> String {
+    let stream = unsafe { webkit_uri_scheme_request_get_http_body(request) };
+    if stream.is_null() {
+        return String::new();
+    }
+    let mut buffer = vec![0u8; 65536];
+    let mut read = 0;
+    unsafe {
+        g_input_stream_read_all(stream, buffer.as_mut_ptr(), buffer.len(), &mut read, 0 as Ptr, 0 as Ptr);
+        g_object_unref(stream);
+    }
+    buffer.truncate(read);
+    match String::from_utf8(buffer) {
+        Ok(text) => text,
+        Err(_) => String::from("<not utf-8>"),
+    }
+}
