@@ -1,0 +1,119 @@
+//! lng_sys: Rattle declaration of the long-platform ABI v0.1 (`platform/include/lng_platform.h`).
+//! Kinds are `u32` because Rattle does not mask enums that come from C. Pointer + length pairs
+//! inside structs are raw, since a slice field must never be null and C owns these pointers.
+
+use std::ffi::c_void;
+
+pub const LNG_ABI_MAJOR: u32 = 0;
+pub const LNG_ABI_MINOR: u32 = 1;
+
+pub const LNG_OK: i32 = 0;
+pub const LNG_E_INVALID: i32 = -1;
+pub const LNG_E_GONE: i32 = -2;
+pub const LNG_E_STOPPED: i32 = -3;
+pub const LNG_E_THREAD: i32 = -4;
+pub const LNG_E_STATE: i32 = -5;
+pub const LNG_E_LIMIT: i32 = -6;
+pub const LNG_E_PLATFORM: i32 = -7;
+
+pub const LNG_EV_APP_READY: u32 = 1;
+pub const LNG_EV_WINDOW_CLOSE_REQUESTED: u32 = 2;
+pub const LNG_EV_WINDOW_RESIZED: u32 = 3;
+pub const LNG_EV_WINDOW_DESTROYED: u32 = 4;
+pub const LNG_EV_WEBVIEW_DESTROYED: u32 = 5;
+pub const LNG_EV_IPC_MESSAGE: u32 = 6;
+pub const LNG_EV_NAVIGATION_REQUEST: u32 = 7;
+pub const LNG_EV_SCHEME_REQUEST: u32 = 8;
+
+pub const LNG_F_MAIN_FRAME: u32 = 1;
+
+pub const LNG_NAV_OTHER: u32 = 0;
+pub const LNG_NAV_LINK: u32 = 1;
+pub const LNG_NAV_REDIRECT: u32 = 2;
+pub const LNG_NAV_NEW_WINDOW: u32 = 3;
+
+pub const LNG_WINDOW_RESIZABLE: u32 = 1;
+pub const LNG_WINDOW_VISIBLE: u32 = 2;
+pub const LNG_WEBVIEW_DEVTOOLS: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LngEvent {
+    pub kind: u32,
+    pub flags: u32,
+    pub handle: u64,
+    pub id: u64,
+    pub generation: u64,
+    pub width: u32,
+    pub height: u32,
+    pub action: u32,
+    pub reserved: u32,
+    pub uri: *const u8,
+    pub uri_len: usize,
+    pub origin: *const u8,
+    pub origin_len: usize,
+    pub method: *const u8,
+    pub method_len: usize,
+    pub data: *const u8,
+    pub data_len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LngHeader {
+    pub name: *const u8,
+    pub name_len: usize,
+    pub value: *const u8,
+    pub value_len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LngWindowOptions {
+    pub title: *const u8,
+    pub title_len: usize,
+    pub width: u32,
+    pub height: u32,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LngWebviewOptions {
+    pub url: *const u8,
+    pub url_len: usize,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+pub type LngEventFn = extern "C" fn(*const LngEvent, *mut c_void);
+pub type LngTaskFn = extern "C" fn(*mut c_void, u32);
+
+// A `&[u8]` parameter is passed as C's (pointer, length) pair. Calls whose arguments hold raw
+// pointers that C reads are unsafe: the caller vouches that each points at `len` live bytes.
+unsafe extern "C" {
+    pub safe fn lng_abi_version() -> u32;
+    pub safe fn lng_last_error(buf: &mut [u8]) -> usize;
+
+    pub safe fn lng_init() -> i32;
+    pub fn lng_set_event_handler(handler: LngEventFn, user: *mut c_void) -> i32;
+    pub safe fn lng_set_limits(max_ipc_body: u64, max_pending_requests: u32) -> i32;
+    pub safe fn lng_run() -> i32;
+    pub safe fn lng_quit() -> i32;
+    pub fn lng_post_to_main(task: LngTaskFn, user: *mut c_void) -> i32;
+    pub safe fn lng_shutdown() -> i32;
+
+    pub fn lng_window_create(options: &LngWindowOptions, out_window: &mut u64) -> i32;
+    pub safe fn lng_window_set_title(window: u64, title: &[u8]) -> i32;
+    pub safe fn lng_window_set_size(window: u64, width: u32, height: u32) -> i32;
+    pub safe fn lng_window_set_visible(window: u64, visible: u32) -> i32;
+    pub safe fn lng_window_destroy(window: u64) -> i32;
+
+    pub fn lng_webview_create(window: u64, options: &LngWebviewOptions, out_webview: &mut u64) -> i32;
+    pub safe fn lng_webview_navigate(webview: u64, url: &[u8]) -> i32;
+    pub safe fn lng_webview_post_message(webview: u64, generation: u64, message: &[u8]) -> i32;
+    pub safe fn lng_navigation_decide(decision: u64, allow: u32) -> i32;
+
+    pub fn lng_scheme_respond(request: u64, status: u32, mime: &[u8], headers: &[LngHeader], body: &[u8]) -> i32;
+}

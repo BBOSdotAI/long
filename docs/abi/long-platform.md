@@ -1,0 +1,113 @@
+# long-platform ABI v0.1
+
+This is the C ABI between the Long runtime, written in Rattle, and `long-platform`, the thin C layer over GTK3 + WebKitGTK 4.1 (and later Win32/WebView2 and Cocoa/WKWebView).
+
+| | |
+|---|---|
+| Header | [`platform/include/lng_platform.h`](../../platform/include/lng_platform.h) |
+| Rattle declaration | [`platform/lng-sys/src/lib.rt`](../../platform/lng-sys/src/lib.rt) |
+| Layout test | [`platform/tests/abi-layout/run.sh`](../../platform/tests/abi-layout/run.sh) |
+| Ownership rules | [ownership.md](ownership.md) |
+| Trust boundary | [../security/trust-boundary.md](../security/trust-boundary.md) |
+
+Status: **v0.1 frozen 2026-12-21.** A minor version adds functions or event kinds. A major version changes or removes them.
+
+## Constraints from Rattle FFI
+
+- The ABI uses only numbers, raw pointers, `extern "C" fn`, and `repr(C)` structs with no `align`. There are no unions and no C enums: kinds are `uint32_t`, and Rattle checks a `kind` against the known values before using it.
+- A Rattle `&[u8]` parameter is passed as C's `(const uint8_t *ptr, size_t len)`. A pointer + length pair inside a struct is a pair of raw fields that is never NULL; empty text is a valid pointer with length 0.
+- A panic in Rattle ends the process. C must never `longjmp` or unwind through a Rattle frame.
+- Text is UTF-8 and never assumed to end in NUL. C rejects malformed UTF-8 with `LNG_E_INVALID`.
+
+## Lifecycle
+
+States: `NEW` -> (`lng_init`) `READY` -> (`lng_run`) `RUNNING` -> (`lng_run` returns) `READY` -> (`lng_shutdown`) `STOPPED`.
+
+**Main thread** is the thread that called `lng_init`. A call marked "main" that is made from any other thread returns `LNG_E_THREAD` and changes nothing.
+
+## Functions
+
+Every function that returns `int32_t` returns `LNG_OK` or an `LNG_E_*` code. Once the state is `STOPPED`, every call except `lng_abi_version` and `lng_last_error` returns `LNG_E_STOPPED`.
+
+| Function | Thread | Ownership and notes |
+|---|---|---|
+| `lng_abi_version()` | any | `(major << 16) \| minor`. Rattle refuses to start on a different major. |
+| `lng_last_error(buf, len)` | any | Copies the calling thread's last error message, truncated to `len`, and returns its full length. The message is thread-local. |
+| `lng_init()` | becomes main | Called once, in `NEW`, otherwise `LNG_E_STATE`. Registers the `long` scheme and the bridge. |
+| `lng_set_event_handler(fn, user)` | main | Only in `READY`. C borrows `user` until `lng_shutdown` returns. `fn` must not be NULL. |
+| `lng_set_limits(max_ipc_body, max_pending)` | main | Only in `READY`. A body over the limit gets a 413 from C and is never delivered. Past `max_pending` unanswered requests, C answers 503. Defaults: 1 MiB, 256. |
+| `lng_run()` | main | Blocks. Delivers `APP_READY` first, then returns after `lng_quit`. A nested call gets `LNG_E_STATE`. |
+| `lng_quit()` | main | Makes `lng_run` return at the next loop turn. Does not destroy windows. |
+| `lng_post_to_main(task, user)` | **any** | On `LNG_OK`, C owns `user` until it calls `task(user, cancelled)` exactly once. On any error, C does not take `user`. The task runs from the loop top, never inline (see rule D3). |
+| `lng_shutdown()` | main | Only in `READY`, after `lng_run` returns. Follows rules S1-S6. |
+| `lng_window_create(opts, *out)` | main | C copies `opts->title`. Writes a new handle to `*out`. |
+| `lng_window_set_title(w, ptr, len)` | main | C copies the text. Returns `LNG_E_GONE` if the window is dead. |
+| `lng_window_set_size(w, width, height)` | main | Logical pixels. |
+| `lng_window_set_visible(w, visible)` | main | `visible` is 0 or 1. Any other value is `LNG_E_INVALID`. |
+| `lng_window_destroy(w)` | main | Destroys the window and its webview. `WINDOW_DESTROYED` / `WEBVIEW_DESTROYED` arrive later, queued. A second call returns `LNG_E_GONE` with no effect. |
+| `lng_webview_create(w, opts, *out)` | main | At most one per window in v0, otherwise `LNG_E_STATE`. C copies `opts->url`. The webview dies with its window. |
+| `lng_webview_navigate(wv, ptr, len)` | main | C copies the URL. The policy check still runs: Rattle gets a `NAVIGATION_REQUEST`. |
+| `lng_webview_post_message(wv, generation, ptr, len)` | main | C copies the bytes and passes them as a string argument to the bridge's fixed receive function, never by building script text. If `generation` is not the current one, C returns `LNG_E_GONE` and drops the message. |
+| `lng_navigation_decide(decision, allow)` | main | Answers one `NAVIGATION_REQUEST`, once. Returns `LNG_E_GONE` for an unknown, answered or cancelled id. |
+| `lng_scheme_respond(req, status, mime, headers, count, body, len)` | main | Answers one `SCHEME_REQUEST` or `IPC_MESSAGE`, once. C copies everything. Headers (CSP included) come from Rattle. On IPC responses C adds `Access-Control-Allow-Origin: long://app`. Returns `LNG_E_GONE` for an unknown, answered or cancelled id. |
+
+## Events
+
+`LngEvent` is 112 bytes. The header file is normative for field meanings. A field that a kind does not use is zero, and its text pairs are empty.
+
+| Kind | handle | id | Other fields | Rattle must |
+|---|---|---|---|---|
+| `APP_READY` | 0 | 0 | | create the first window |
+| `WINDOW_CLOSE_REQUESTED` | window | 0 | | call `lng_window_destroy`, or ignore the event to keep the window. C never closes a window on its own. |
+| `WINDOW_RESIZED` | window | 0 | `width`, `height` | |
+| `WINDOW_DESTROYED` | window | 0 | | drop its state; the handle is dead |
+| `WEBVIEW_DESTROYED` | webview | 0 | | drop its state; its pending requests are already cancelled |
+| `IPC_MESSAGE` | webview | request | `origin`, `uri` (frame), `generation`, `flags`, `data` (body) | check the origin and the main-frame flag, then answer with `lng_scheme_respond` |
+| `NAVIGATION_REQUEST` | webview | decision | `uri` (target), `action`, `flags`, `generation` | call `lng_navigation_decide`. New-window requests are denied unless Rattle allows them. |
+| `SCHEME_REQUEST` | webview | request | `uri`, `method`, `data`, `generation` | answer with `lng_scheme_respond` (assets for `long://app/...`) |
+
+Ids are `uint64_t`, start at 1 and are never reused within a process. Handles pack a slot index and a generation, so a dead handle never matches a new window.
+
+### Delivery rules
+
+- **D1.** C never calls the event handler from inside a `lng_*` call. Events raised during a call, such as GTK's synchronous `destroy` (seen in Phase 1 spike B), are queued.
+- **D2.** The queue is drained from an idle source at the top of the loop, in the order the events were raised.
+- **D3.** Posted tasks run from the same drain, after the events that are already queued. Neither handlers nor tasks ever run inline.
+- **D4.** The handler is never re-entered. A `lng_*` call made inside the handler can only queue further events.
+- **D5.** Event pointers are valid only until the handler returns. Rattle copies what it keeps.
+- **D6.** Close requests from the window manager (`delete-event`) are always stopped in C and turned into `WINDOW_CLOSE_REQUESTED`.
+
+### Shutdown rules
+
+- **S1.** Rattle calls `lng_shutdown` only after `lng_run` has returned.
+- **S2.** The state becomes `STOPPED` first. From then on, `lng_post_to_main` from any thread returns `LNG_E_STOPPED` and does not take `user`.
+- **S3.** C answers 503 to every pending scheme and IPC request, and ignores every pending navigation decision.
+- **S4.** C destroys the remaining windows. Their destroy events are discarded, not delivered.
+- **S5.** C calls every queued task with `cancelled = 1`, so Rattle can free each `user`.
+- **S6.** C clears the event handler and returns. Only then may Rattle drop the handler's `user`.
+
+## IPC transport
+
+JS -> native:
+- Requests are `fetch("long://ipc/", { method: "POST", body })` from the bridge that C injects into the **top frame only**. Subframes get no bridge.
+- `IPC_MESSAGE` carries the `Origin` header that WebKit sets (JS cannot forge it). Phase 1 measured it as `long://app` on 1003 of 1003 requests.
+- It also carries the frame URI, the main-frame flag and the navigation generation, each as its own field.
+
+The envelope is transport only:
+
+```json
+{ "id": "k3J9x0Qe7Vb2", "cmd": "app.greet", "args": { "name": "Ada" } }
+```
+
+- `id` is 96 random bits from `crypto.getRandomValues`, not a counter. The reply echoes it.
+- The reply is the body of that same fetch response, status 200:
+  - success: `{ "id": "...", "ok": true, "data": ... }`
+  - failure: `{ "id": "...", "ok": false, "error": { "code": "...", "message": "..." } }`
+- Statuses 4xx and 5xx are transport failures, such as over the limit, cancelled, or a bad envelope.
+- Rattle never trusts an origin, a frame or a generation found inside `args`.
+
+Native -> JS: `lng_webview_post_message` hands the string to the bridge's receive function. Events that the page started go back as fetch responses, so they stay bound to their request.
+
+## Out of scope for v0
+
+Dialogs, tray, menus, multiple webviews per window, async command handlers off the main thread, and custom user scripts. These are added later through a minor version.
