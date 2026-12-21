@@ -1,0 +1,83 @@
+//! JSON strings: escapes, `\u` escapes and surrogate pairs.
+
+use super::{ParseError, Parser};
+
+impl<'a> Parser<'a> {
+    pub(super) fn string(&mut self) -> Result<String, ParseError> {
+        self.pos += 1;
+        let mut out = String::new();
+        let mut run = self.pos; // unescaped bytes since here are copied in one piece
+        loop {
+            match self.peek() {
+                None => return Err(self.error("unterminated string")),
+                Some(b'"') => {
+                    out.push_str(&self.text[run..self.pos]);
+                    self.pos += 1;
+                    return Ok(out);
+                }
+                Some(b'\\') => {
+                    out.push_str(&self.text[run..self.pos]);
+                    self.pos += 1;
+                    out.push(self.escape()?);
+                    run = self.pos;
+                }
+                Some(0..=0x1f) => return Err(self.error("control character in string")),
+                Some(_) => self.pos += 1,
+            }
+        }
+    }
+
+    fn escape(&mut self) -> Result<char, ParseError> {
+        let byte = match self.peek() {
+            Some(byte) => byte,
+            None => return Err(self.error("unterminated escape")),
+        };
+        self.pos += 1;
+        match byte {
+            b'"' => Ok('"'),
+            b'\\' => Ok('\\'),
+            b'/' => Ok('/'),
+            b'b' => Ok('\u{8}'),
+            b'f' => Ok('\u{c}'),
+            b'n' => Ok('\n'),
+            b'r' => Ok('\r'),
+            b't' => Ok('\t'),
+            b'u' => self.unicode(),
+            _ => Err(self.error("invalid escape")),
+        }
+    }
+
+    fn unicode(&mut self) -> Result<char, ParseError> {
+        let first = self.hex4()?;
+        let mut code = first;
+        if first >= 0xD800 && first < 0xDC00 {
+            if !(self.eat(b'\\') && self.eat(b'u')) {
+                return Err(self.error("lone surrogate"));
+            }
+            let second = self.hex4()?;
+            if second < 0xDC00 || second >= 0xE000 {
+                return Err(self.error("lone surrogate"));
+            }
+            code = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00);
+        }
+        match char::from_u32(code) {
+            Some(ch) => Ok(ch),
+            None => Err(self.error("lone surrogate")),
+        }
+    }
+
+    fn hex4(&mut self) -> Result<u32, ParseError> {
+        let mut value: u32 = 0;
+        for _ in 0..4 {
+            let digit = match self.peek() {
+                Some(byte @ b'0'..=b'9') => byte - b'0',
+                Some(byte @ b'a'..=b'f') => byte - b'a' + 10,
+                Some(byte @ b'A'..=b'F') => byte - b'A' + 10,
+                _ => return Err(self.error("invalid \\u escape")),
+            };
+            value = value * 16 + digit as u32;
+            self.pos += 1;
+        }
+        Ok(value)
+    }
+}

@@ -1,0 +1,80 @@
+use crate::{Json, ParseError, parse, write_json, write_string};
+use std::collections::BTreeMap;
+
+/// One IPC request: `{"id","cmd","args"}`. `args` is `null` when absent.
+#[derive(Drop)]
+pub struct Request {
+    pub id: String,
+    pub cmd: String,
+    pub args: Json,
+}
+
+/// Parses and validates an envelope. The bridge sends a 96-bit hex id; any id of 1-64 characters
+/// from `[A-Za-z0-9_-]` is accepted. A command name is 1-128 characters from `[A-Za-z0-9_.:-]`.
+/// Unknown fields are rejected.
+pub fn parse_request(bytes: &[u8]) -> Result<Request, ParseError> {
+    let mut fields = match parse(bytes)? {
+        Json::Object(fields) => fields,
+        _ => return Err(ParseError { offset: 0, reason: "envelope is not an object" }),
+    };
+    let id = take_name(&mut fields, "id", 64, b"_-")?;
+    let cmd = take_name(&mut fields, "cmd", 128, b"_.:-")?;
+    let args = match fields.remove("args") {
+        Some(args) => args,
+        None => Json::Null,
+    };
+    if !fields.is_empty() {
+        return Err(ParseError { offset: 0, reason: "unknown envelope field" });
+    }
+    Ok(Request { id, cmd, args })
+}
+
+fn take_name(fields: &mut BTreeMap<String, Json>, key: &str, max: usize, extra: &[u8]) -> Result<String, ParseError> {
+    let text = match fields.remove(key) {
+        Some(Json::String(text)) => text,
+        _ => return Err(ParseError { offset: 0, reason: "envelope id or cmd missing or not a string" }),
+    };
+    let valid = !text.is_empty()
+        && text.len() <= max
+        && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || extra.contains(&byte));
+    if !valid {
+        return Err(ParseError { offset: 0, reason: "envelope id or cmd has a bad length or character" });
+    }
+    Ok(text)
+}
+
+/// `{"id":id,"ok":true,"data":data}`
+pub fn ok_reply(id: &str, data: &Json) -> String {
+    let mut out = String::from("{\"id\":");
+    write_string(&mut out, id);
+    out.push_str(",\"ok\":true,\"data\":");
+    write_json(&mut out, data);
+    out.push('}');
+    out
+}
+
+/// `{"id":id,"ok":false,"error":{"code":code,"message":message}}`; `id` is `null` when the
+/// envelope could not be read.
+pub fn error_reply(id: Option<&str>, code: &str, message: &str) -> String {
+    let mut out = String::from("{\"id\":");
+    match id {
+        Some(id) => write_string(&mut out, id),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"ok\":false,\"error\":{\"code\":");
+    write_string(&mut out, code);
+    out.push_str(",\"message\":");
+    write_string(&mut out, message);
+    out.push_str("}}");
+    out
+}
+
+/// A native -> JS event: `{"event":name,"payload":payload}`.
+pub fn event_message(name: &str, payload: &Json) -> String {
+    let mut out = String::from("{\"event\":");
+    write_string(&mut out, name);
+    out.push_str(",\"payload\":");
+    write_json(&mut out, payload);
+    out.push('}');
+    out
+}

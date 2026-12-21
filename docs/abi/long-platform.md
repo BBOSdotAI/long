@@ -115,6 +115,7 @@ Native -> JS: `lng_webview_post_message` hands the string to the bridge's receiv
   - `make -C platform` builds `~/long-build/platform/liblng-platform.a`.
   - `make -C platform check` runs the unit, loop and e2e tests. Add `ASAN=1` for ASan + UBSan + LSan with [`tests/lsan.supp`](../../platform/tests/lsan.supp), or `RELEASE=1` for a release build.
   - `platform/tests/abi-layout/run.sh` links the Rattle layout test against the library.
+- **Crash line:** `lng_init` installs SIGILL and SIGTRAP handlers on an alternate stack. A Rattle panic (SIGILL) or stack overflow (SIGTRAP) prints nothing by itself, so C writes `long: fatal: ...` to stderr, naming the event kind being handled, and the process then dies under the previous action.
 - **Main-frame flag:**
   - IPC: the flag is set when the request's `Referer` (the bridge sends the full URL) equals the page URL. JS can only blank the referrer or name another same-origin URL, so the flag is advisory. The `Origin` header is the security boundary.
   - Navigation: WebKitGTK does not expose the frame of a navigation, so `NAVIGATION_REQUEST` never sets `LNG_F_MAIN_FRAME` on Linux.

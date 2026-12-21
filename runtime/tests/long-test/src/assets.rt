@@ -1,0 +1,53 @@
+//! long::assets: URI -> asset name (RT#13) and media types.
+
+use long::assets::{asset_path, mime};
+
+const RESOLVED: &[(&str, &str)] = &[
+    ("long://app/", "index.html"),
+    ("long://app/index.html", "index.html"),
+    ("long://app/a/b.js?x=1#top", "a/b.js"),
+    ("long://app/?x", "index.html"),
+    ("long://app/docs/", "docs/index.html"),
+    ("long://app/a%20b.txt", "a b.txt"),
+    ("long://app/%E2%9C%93.txt", "\u{2713}.txt"),
+    ("long://app/%252e%252e/x", "%2e%2e/x"), // decoded once only
+];
+
+const REFUSED: &[&str] = &[
+    "long://app", "long://application/x", "long://other/index.html", "http://app/index.html", "",
+    "long://app/../etc/passwd", "long://app/a/../b", "long://app/./a", "long://app/a/./b", "long://app//a",
+    "long://app/%2e%2e/x", "long://app/%2E%2E/x", "long://app/a%2F..%2Fb", "long://app/%2Fetc/passwd",
+    "long://app/a%5Cb", "long://app/a\\b", "long://app/a%00b", "long://app/%zz", "long://app/%4",
+    "long://app/%ff", "long://app/a//b",
+];
+
+const TYPES: &[(&str, &str)] = &[
+    ("index.html", "text/html"), ("a/app.mjs", "text/javascript"), ("x.css", "text/css"),
+    ("logo.svg", "image/svg+xml"), ("f.woff2", "font/woff2"), ("m.wasm", "application/wasm"),
+    ("README", "application/octet-stream"), ("a.b/c", "application/octet-stream"), ("X.HTML", "application/octet-stream"),
+];
+
+pub fn run() -> u32 {
+    let mut failed = 0;
+    for (uri, expected) in RESOLVED.iter() {
+        let got = asset_path(uri.as_bytes());
+        if got.as_deref() != Some(*expected) {
+            eprintln!("FAIL asset_path({uri:?}) = {got:?}, expected {expected:?}");
+            failed += 1;
+        }
+    }
+    for uri in REFUSED.iter() {
+        if let Some(path) = asset_path(uri.as_bytes()) {
+            eprintln!("FAIL asset_path({uri:?}) = {path:?}, expected refusal");
+            failed += 1;
+        }
+    }
+    for (path, expected) in TYPES.iter() {
+        if mime(path) != *expected {
+            eprintln!("FAIL mime({path:?}) = {:?}", mime(path));
+            failed += 1;
+        }
+    }
+    println!("assets: {} cases", RESOLVED.len() + REFUSED.len() + TYPES.len());
+    failed
+}

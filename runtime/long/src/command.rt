@@ -1,0 +1,38 @@
+use ipc_protocol::{Json, event_message};
+
+/// A command handler. ABI v0 handlers are sync and run on the main thread. Return `Err` for any
+/// expected failure: a panic is not caught, it ends the process (Rattle has no unwinding).
+pub type Command = fn(&mut Ctx, &Json) -> Result<Json, CommandError>;
+
+/// Reaches the page as `{"ok":false,"error":{"code","message"}}`.
+#[derive(Drop)]
+pub struct CommandError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CommandError {
+    pub fn new(code: &str, message: &str) -> CommandError {
+        CommandError { code: String::from(code), message: String::from(message) }
+    }
+}
+
+/// What a command can do besides answering. Both take effect after the reply is sent.
+#[derive(Drop)]
+pub struct Ctx {
+    pub(crate) outbox: Vec<String>,
+    pub(crate) close: bool,
+}
+
+impl Ctx {
+    /// Sends `{"event":event,"payload":payload}` to the listeners of the calling page. It is
+    /// dropped if the page navigated away in the meantime.
+    pub fn emit(&mut self, event: &str, payload: &Json) {
+        self.outbox.push(event_message(event, payload));
+    }
+
+    /// Closes the window, which ends the app once its handles are gone.
+    pub fn close_window(&mut self) {
+        self.close = true;
+    }
+}

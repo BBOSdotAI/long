@@ -1,0 +1,55 @@
+//! permissions: decides whether a page origin may call a command. Deny by default: an empty
+//! `Policy` allows nothing. Names match exactly and case-sensitively. Pure: no FFI, no unsafe.
+
+#[derive(Drop)]
+pub struct Policy {
+    origins: Vec<String>,
+    commands: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Decision {
+    Allow,
+    DenyOrigin,
+    DenyCommand,
+}
+
+impl Policy {
+    pub fn new() -> Policy {
+        Policy { origins: Vec::new(), commands: Vec::new() }
+    }
+
+    /// Allows requests from `origin`, as WebKit writes the `Origin` header (`long://app`).
+    /// An empty origin is never allowed: it is what a missing header looks like.
+    pub fn allow_origin(&mut self, origin: &str) {
+        if !origin.is_empty() && !contains(&self.origins, origin) {
+            self.origins.push(String::from(origin));
+        }
+    }
+
+    pub fn allow_command(&mut self, command: &str) {
+        if !command.is_empty() && !contains(&self.commands, command) {
+            self.commands.push(String::from(command));
+        }
+    }
+
+    pub fn origin_allowed(&self, origin: &str) -> bool {
+        !origin.is_empty() && contains(&self.origins, origin)
+    }
+
+    /// The origin is checked first: it is the trust boundary, and a denied origin learns nothing
+    /// about which commands exist.
+    pub fn evaluate(&self, origin: &str, command: &str) -> Decision {
+        if !self.origin_allowed(origin) {
+            return Decision::DenyOrigin;
+        }
+        if command.is_empty() || !contains(&self.commands, command) {
+            return Decision::DenyCommand;
+        }
+        Decision::Allow
+    }
+}
+
+fn contains(names: &Vec<String>, name: &str) -> bool {
+    names.iter().any(|known| known.as_str() == name)
+}

@@ -1,0 +1,90 @@
+# Long runtime (Rattle)
+
+The runtime is the Rattle side of a Long app. It owns all framework policy: which commands exist and who may call them, what `long://app/` serves, which navigations load, and the lifecycle over [long-platform](abi/long-platform.md).
+
+| Crate | Path | Notes |
+|---|---|---|
+| `lng_sys` | `platform/lng-sys` | `extern "C"` declarations of the ABI. The only crate with FFI. |
+| `ipc_protocol` | `runtime/ipc-protocol` | JSON reader and escaping writer, IPC envelope. Pure: no FFI, no `unsafe`. |
+| `permissions` | `runtime/permissions` | `Policy::evaluate(origin, command)`, deny by default. Pure. |
+| `long` | `runtime/long` | `App` builder, event handler, IPC dispatch, asset server. The crate apps use. |
+
+## An app
+
+```rust
+use long::{App, CommandError, Ctx, Json};
+
+fn greet(_ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
+    match args.get("name") {
+        Some(Json::String(name)) => Ok(Json::String(format!("Hello, {name}!"))),
+        _ => Err(CommandError::new("bad_args", "greet needs a string `name`")),
+    }
+}
+
+fn main() -> u8 {
+    App::builder().title("Greet").assets(assets::FILES).command("greet", greet).allow("greet").run()
+}
+```
+
+- `command` registers a handler. `allow` lets pages call it. A registered command that is not allowed answers `permission_denied`.
+- There are no macros: every command is registered by hand in `main`.
+- Handlers are sync and run on the main thread (ABI v0). `Ctx::emit(event, payload)` sends `{"event","payload"}` to the calling page's `window.__long.listen` callbacks, and `Ctx::close_window()` closes the window. Both take effect after the reply.
+- `run()` returns the exit status: 0, or 1 if long-platform failed or a handle outlived shutdown.
+
+Build and run (WSL, Ubuntu 24.04):
+
+```bash
+runtime/build-app.sh examples/greet/src-rattle examples/greet/web greet
+~/long-build/apps/greet/greet
+```
+
+`build-app.sh` builds long-platform, turns the web directory into an `assets` crate (`runtime/embed-assets.sh`, since Rattle has no `include_bytes!`; symlinks are skipped), then builds the runtime crates and the app with `spike/build.sh`, using a 1 MiB foreign stack. `RELEASE=1` links the release long-platform, which never enables devtools.
+
+## IPC
+
+A request is `fetch("long://ipc/", POST)` with the envelope `{"id","cmd","args"}` ([transport](abi/long-platform.md#ipc-transport)). `long::ipc::handle` checks, in this order:
+
+| Check | Refusal | Status |
+|---|---|---|
+| `Origin` is allowed (`long://app` by default); the body is not read before this | `origin_denied` | 403 |
+| main-frame flag (advisory on Linux) | `not_main_frame` | 403 |
+| envelope: JSON, depth <= 64, `id` 1-64 of `[A-Za-z0-9_-]`, `cmd` 1-128 of `[A-Za-z0-9_.:-]`, no other field | `bad_request` | 400 |
+| command is registered | `unknown_command` | 200 |
+| command is allowed | `permission_denied` | 200 |
+| handler returns `Err(CommandError)` | its `code` | 200 |
+
+Every body is JSON: `{"id","ok":true,"data"}` or `{"id","ok":false,"error":{"code","message"}}`, with `id` null for 403 and 400. Bodies over the limit (1 MiB by default) get 413 from C and never reach Rattle. 403 and 400 refusals are logged to stderr.
+
+The JSON writer escapes `<`, `>`, `&`, U+2028 and U+2029 as well as quotes, backslashes and control characters, so a reply is inert inside HTML or script. A `Json::Number` is written only if its text is a JSON number, and as `null` otherwise. The parser rejects invalid UTF-8, lone surrogates and duplicate keys.
+
+## Pages and navigation
+
+- `long://app/<path>` is served from the embedded table. The path is percent-decoded once, and each segment must be a plain name: no empty segment, no `.` or `..`, no `\` or NUL ([RT#13](../runtime/long/src/assets.rt)). A path ending in `/` serves its `index.html`. Methods other than GET get 405.
+- Every `long://app` response carries this CSP (`long::assets::CSP`):
+  `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src long://ipc; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
+  Inline scripts and `eval` do not run. Under this CSP an opaque-origin (sandboxed) frame runs no script at all.
+- Navigations load only `long://app/...` URLs, in any frame. Everything else, new windows included, is refused and logged.
+
+## Lifecycle and shutdown
+
+`APP_READY` opens one window and its webview at `long://app/`. `WINDOW_CLOSE_REQUESTED` destroys the window. The runtime keeps handle ids only: it removes each one on `WINDOW_DESTROYED` / `WEBVIEW_DESTROYED`, and calls `lng_quit` when none is left. Then `run` calls `lng_shutdown`, checks that no handle is left, and drops the app state ([RT#6](abi/long-platform.md#shutdown-rules)). `LNG_E_GONE` from a call is not an error: the window, page or request went away first.
+
+## Panics
+
+A panic in Rattle code, a command included, ends the process with SIGILL. Rattle has no unwinding, so no destructor runs and the page gets no reply. In a plain (non-Rust-dialect) crate `panic!` prints nothing and `std::panic::set_hook` is not called. Instead, long-platform catches SIGILL and SIGTRAP (Rattle's stack overflow) on an alternate stack and writes one line to stderr before the process dies as usual:
+
+```
+long: fatal: SIGILL, a panic in Rattle code, while handling IPC_MESSAGE
+```
+
+Return `Err` for anything a caller can cause. The runtime itself panics only on a programming error at startup: registering one command name twice.
+
+## Tests
+
+`runtime/tests/run.sh` builds and runs, in WSL:
+
+- `protocol-test`: accept and reject tables, escaping, the envelope, and 20,000 random or mutated inputs (the parser must not crash, and what it accepts must round-trip).
+- `permissions-test`: an (origin, command) -> decision table, and the empty policy.
+- `long-test`: asset paths and media types, and `ipc::handle` with origins that a page cannot produce.
+- the greet example, built only.
+- `e2e-app` under xvfb on the real long-platform: greet, each structured error, malformed and oversized bodies, escaping, emit, CSP, a subframe, a blocked navigation, and a clean exit with no live handles. A second run calls a panicking command and expects the crash line.

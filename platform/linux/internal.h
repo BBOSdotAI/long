@@ -4,6 +4,7 @@
 
 #include "../common/common.h"
 
+#include <signal.h>
 #include <string.h>
 #include <webkit2/webkit2.h>
 
@@ -42,6 +43,12 @@ void lng__queue_event(const LngEvent *event);
 void lng__dispatch_start(LngEventFn handler, void *user);
 void lng__dispatch_stop(void); /* S2-S6 part: discard events, cancel tasks, clear handler */
 void lng__dispatch_set_stopped(void); /* any thread: post_to_main refuses from now on */
+
+/* crash.c. The event kind whose handler runs now, LNG_RUNNING_TASK for a task, or 0; read by the
+ * SIGILL/SIGTRAP handler that prints a line before the process dies. */
+#define LNG_RUNNING_TASK 100
+extern volatile sig_atomic_t lng__running_kind;
+void lng__crash_report_install(void); /* main thread, in lng_init */
 
 /* window.c */
 void lng__windows_destroy_all(void);

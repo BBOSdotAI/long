@@ -1,0 +1,52 @@
+/// The end of the JSON number that starts at `start`, or `None`. Grammar (RFC 8259):
+/// `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`.
+pub(crate) fn number_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut pos = start;
+    if at(bytes, pos) == Some(b'-') {
+        pos += 1;
+    }
+    if at(bytes, pos) == Some(b'0') {
+        pos += 1;
+    } else {
+        let end = digits(bytes, pos);
+        if end == pos {
+            return None;
+        }
+        pos = end;
+    }
+    if at(bytes, pos) == Some(b'.') {
+        let end = digits(bytes, pos + 1);
+        if end == pos + 1 {
+            return None;
+        }
+        pos = end;
+    }
+    if at(bytes, pos) == Some(b'e') || at(bytes, pos) == Some(b'E') {
+        pos += 1;
+        if at(bytes, pos) == Some(b'+') || at(bytes, pos) == Some(b'-') {
+            pos += 1;
+        }
+        let end = digits(bytes, pos);
+        if end == pos {
+            return None;
+        }
+        pos = end;
+    }
+    Some(pos)
+}
+
+pub(crate) fn is_number(text: &str) -> bool {
+    number_end(text.as_bytes(), 0) == Some(text.len())
+}
+
+fn at(bytes: &[u8], pos: usize) -> Option<u8> {
+    if pos < bytes.len() { Some(bytes[pos]) } else { None }
+}
+
+fn digits(bytes: &[u8], start: usize) -> usize {
+    let mut pos = start;
+    while pos < bytes.len() && bytes[pos] >= b'0' && bytes[pos] <= b'9' {
+        pos += 1;
+    }
+    pos
+}

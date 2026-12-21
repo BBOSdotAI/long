@@ -38,6 +38,7 @@ int32_t lng_init(void) {
                          webkit_get_minor_version());
     if (!gtk_init_check(NULL, NULL)) return lng__fail(LNG_E_PLATFORM, "GTK could not open a display");
     main_thread = pthread_self();
+    lng__crash_report_install();
     lng__scheme_register(webkit_web_context_get_default());
     set_state(LNG_ST_READY);
     return LNG_OK;

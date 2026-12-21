@@ -75,7 +75,9 @@ static gboolean drain(gpointer unused) {
         g_mutex_lock(&lock);
         QueuedEvent *queued = g_queue_pop_head(&events);
         g_mutex_unlock(&lock);
+        lng__running_kind = (sig_atomic_t)queued->event.kind;
         if (handler) handler(&queued->event, handler_user);
+        lng__running_kind = 0;
         free_event(queued);
     }
 
@@ -84,7 +86,9 @@ static gboolean drain(gpointer unused) {
     g_queue_init(&tasks);
     g_mutex_unlock(&lock);
     for (QueuedTask *item; (item = g_queue_pop_head(&due));) {
+        lng__running_kind = LNG_RUNNING_TASK;
         item->task(item->user, 0);
+        lng__running_kind = 0;
         g_free(item);
     }
 

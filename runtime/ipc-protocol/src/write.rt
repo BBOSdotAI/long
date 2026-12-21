@@ -1,0 +1,71 @@
+use crate::Json;
+use crate::number::is_number;
+
+const HEX: &[u8] = b"0123456789abcdef";
+
+pub fn to_json(value: &Json) -> String {
+    let mut out = String::new();
+    write_json(&mut out, value);
+    out
+}
+
+pub fn write_json(out: &mut String, value: &Json) {
+    match value {
+        Json::Null => out.push_str("null"),
+        Json::Bool(true) => out.push_str("true"),
+        Json::Bool(false) => out.push_str("false"),
+        // A hand-built Number is unchecked text; writing it raw would let it inject JSON.
+        Json::Number(text) => out.push_str(if is_number(text) { text } else { "null" }),
+        Json::String(text) => write_string(out, text),
+        Json::Array(items) => {
+            out.push('[');
+            let mut first = true;
+            for item in items.iter() {
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                write_json(out, item);
+            }
+            out.push(']');
+        }
+        Json::Object(fields) => {
+            out.push('{');
+            let mut first = true;
+            for (key, item) in fields.iter() {
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                write_string(out, key);
+                out.push(':');
+                write_json(out, item);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// Writes `text` as a JSON string that stays inert inside HTML and JS source too: besides quotes,
+/// backslashes and controls it escapes `<`, `>`, `&` (no `</script>`), U+2028 and U+2029.
+pub fn write_string(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{0}'..='\u{1f}' | '\u{7f}' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                let code = ch as u32;
+                out.push_str("\\u");
+                for shift in [12, 8, 4, 0] {
+                    out.push(HEX[((code >> shift) & 0xf) as usize] as char);
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+}

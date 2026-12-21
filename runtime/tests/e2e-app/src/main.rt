@@ -1,0 +1,102 @@
+//! End-to-end test of the runtime on the real long-platform: web/main.js drives every IPC case and
+//! reports with `test.done`. With `--crash`, the page calls a command that panics instead.
+//! Exit: 0 ok, 1 runtime failure, 2 the page never reported, 3 a check failed.
+
+use long::{App, CommandError, Ctx, Json};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static DONE: AtomicU32 = AtomicU32::new(0);
+static FAILED: AtomicU32 = AtomicU32::new(0);
+
+fn text<'a>(args: &'a Json, key: &str) -> Option<&'a str> {
+    match args.get(key) {
+        Some(value) => value.as_str(),
+        None => None,
+    }
+}
+
+fn greet(_ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
+    match text(args, "name") {
+        Some(name) => Ok(Json::String(format!("Hello, {name}!"))),
+        None => Err(CommandError::new("bad_args", "greet needs a string `name`")),
+    }
+}
+
+fn echo(_ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
+    let mut fields = BTreeMap::new();
+    fields.insert(String::from("text"), Json::string(text(args, "text").unwrap_or("")));
+    Ok(Json::Object(fields))
+}
+
+fn emit(ctx: &mut Ctx, _args: &Json) -> Result<Json, CommandError> {
+    let mut payload = BTreeMap::new();
+    payload.insert(String::from("n"), Json::int(1));
+    ctx.emit("tick", &Json::Object(payload));
+    Ok(Json::Null)
+}
+
+fn secret(_ctx: &mut Ctx, _args: &Json) -> Result<Json, CommandError> {
+    eprintln!("e2e: FAIL secret ran although it is not allowed");
+    FAILED.fetch_add(1, Ordering::SeqCst);
+    Ok(Json::Null)
+}
+
+fn mode(_ctx: &mut Ctx, _args: &Json) -> Result<Json, CommandError> {
+    let crash = std::env::args().any(|arg| arg == "--crash");
+    Ok(Json::string(if crash { "crash" } else { "normal" }))
+}
+
+fn crash(_ctx: &mut Ctx, _args: &Json) -> Result<Json, CommandError> {
+    panic!("e2e test panic");
+}
+
+/// `args` is `[{name, ok, detail}]`, one entry per check the page ran.
+fn done(ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
+    let mut count = 0;
+    if let Json::Array(results) = args {
+        for result in results.iter() {
+            count += 1;
+            let name = text(result, "name").unwrap_or("?");
+            if let Some(Json::Bool(true)) = result.get("ok") {
+                println!("e2e: ok   {name}");
+            } else {
+                println!("e2e: FAIL {name}: {}", text(result, "detail").unwrap_or(""));
+                FAILED.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    if count == 0 {
+        FAILED.fetch_add(1, Ordering::SeqCst);
+    }
+    DONE.fetch_add(1, Ordering::SeqCst);
+    ctx.close_window();
+    Ok(Json::Null)
+}
+
+fn main() -> u8 {
+    let status = App::builder()
+        .title("long e2e")
+        .assets(assets::FILES)
+        .devtools(true)
+        .command("greet", greet).allow("greet")
+        .command("echo", echo).allow("echo")
+        .command("emit", emit).allow("emit")
+        .command("secret", secret)
+        .command("test.mode", mode).allow("test.mode")
+        .command("test.panic", crash).allow("test.panic")
+        .command("test.done", done).allow("test.done")
+        .run();
+    if status != 0 {
+        return 1;
+    }
+    if DONE.load(Ordering::SeqCst) != 1 {
+        eprintln!("e2e: the page never reported");
+        return 2;
+    }
+    if FAILED.load(Ordering::SeqCst) != 0 {
+        return 3;
+    }
+    println!("e2e ok: clean shutdown, no live handles");
+    0
+}

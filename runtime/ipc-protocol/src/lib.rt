@@ -1,0 +1,50 @@
+//! ipc_protocol: the IPC envelope (docs/abi/long-platform.md "IPC transport") and a minimal JSON
+//! reader and writer. Pure: no FFI, no unsafe.
+
+mod envelope;
+mod number;
+mod parse;
+mod write;
+
+pub use envelope::{Request, error_reply, event_message, ok_reply, parse_request};
+pub use parse::{MAX_DEPTH, ParseError, parse};
+pub use write::{to_json, write_json, write_string};
+
+use std::collections::BTreeMap;
+
+/// A JSON value. A number keeps its source text, so no precision is lost in transit; the writer
+/// emits `null` for a `Number` whose text is not a JSON number.
+#[derive(Drop)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Number(String),
+    String(String),
+    Array(Vec<Json>),
+    Object(BTreeMap<String, Json>),
+}
+
+impl Json {
+    pub fn string(text: &str) -> Json {
+        Json::String(String::from(text))
+    }
+
+    pub fn int(value: i64) -> Json {
+        Json::Number(format!("{value}"))
+    }
+
+    /// The field `key` of an object, or `None` for a missing field or a non-object.
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(fields) => fields.get(key),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::String(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+}

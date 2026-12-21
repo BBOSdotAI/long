@@ -1,0 +1,14 @@
+//! long crate tests that need no window: asset paths and the IPC decision. Prints each failure;
+//! exits with the number of failures.
+
+mod assets;
+mod ipc;
+
+fn main() -> u8 {
+    let failed = assets::run() + ipc::run();
+    if failed == 0 {
+        println!("long-test ok");
+        return 0;
+    }
+    if failed > 255 { 255 } else { failed as u8 }
+}

@@ -1,0 +1,18 @@
+//! long: the Long runtime. All framework policy lives here, over the long-platform C ABI
+//! (docs/abi/long-platform.md): which commands exist and who may call them, what `long://app/`
+//! serves, which navigations load, and the lifecycle and shutdown order.
+//!
+//! ```ignore
+//! App::builder().title("Greet").assets(assets::FILES).command("greet", greet).allow("greet").run()
+//! ```
+
+mod app;
+pub mod assets;
+mod command;
+mod events;
+pub mod ipc;
+mod sys;
+
+pub use app::{App, Asset};
+pub use command::{Command, CommandError, Ctx};
+pub use ipc_protocol::Json;

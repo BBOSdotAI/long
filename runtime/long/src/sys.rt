@@ -1,0 +1,32 @@
+//! Small helpers over lng_sys shared by the event modules.
+
+use lng_sys::*;
+
+/// The bytes of an event's text field. C keeps them alive only until the handler returns (D5).
+pub(crate) fn bytes<'a>(pointer: *const u8, len: usize) -> &'a [u8] {
+    unsafe { std::slice::from_raw_parts(pointer, len) }
+}
+
+/// Prints a failed call with long-platform's message for it.
+pub(crate) fn report(what: &str, rc: i32) {
+    let mut buffer = [0u8; 256];
+    let full = lng_last_error(&mut buffer);
+    let len = if full < buffer.len() { full } else { buffer.len() };
+    eprintln!("long: {what} failed ({rc}): {}", String::from_utf8_lossy(&buffer[..len]));
+}
+
+/// `LNG_E_GONE` is not reported: the window, page or request went away first (RT#7).
+pub(crate) fn check(what: &str, rc: i32) {
+    if rc != LNG_OK && rc != LNG_E_GONE {
+        report(what, rc);
+    }
+}
+
+pub(crate) fn header(name: &'static str, value: &'static str) -> LngHeader {
+    LngHeader { name: name.as_ptr(), name_len: name.len(), value: value.as_ptr(), value_len: value.len() }
+}
+
+pub(crate) fn respond(request: u64, status: u32, mime: &str, headers: &[LngHeader], body: &[u8]) {
+    // Safe: every header points into a `&'static str` (see `header`).
+    check("lng_scheme_respond", unsafe { lng_scheme_respond(request, status, mime.as_bytes(), headers, body) });
+}

@@ -1,0 +1,61 @@
+//! permissions tests: a table of (origin, command) -> decision against a fixed policy, and the
+//! deny-by-default empty policy. Prints each failure; exits with the number of failures.
+
+use permissions::{Decision, Policy};
+
+const APP: &str = "long://app";
+
+fn main() -> u8 {
+    let mut policy = Policy::new();
+    policy.allow_origin(APP);
+    policy.allow_command("greet");
+    policy.allow_command("files.read");
+    policy.allow_command("");
+    policy.allow_origin("");
+
+    let table: &[(&str, &str, Decision)] = &[
+        (APP, "greet", Decision::Allow),
+        (APP, "files.read", Decision::Allow),
+        (APP, "Greet", Decision::DenyCommand),
+        (APP, "greeter", Decision::DenyCommand),
+        (APP, "gree", Decision::DenyCommand),
+        (APP, "files", Decision::DenyCommand),
+        (APP, "files.read.all", Decision::DenyCommand),
+        (APP, "", Decision::DenyCommand),
+        (APP, " greet", Decision::DenyCommand),
+        ("long://app/", "greet", Decision::DenyOrigin),
+        ("LONG://APP", "greet", Decision::DenyOrigin),
+        ("long://app.evil", "greet", Decision::DenyOrigin),
+        ("long://other", "greet", Decision::DenyOrigin),
+        ("http://localhost:5173", "greet", Decision::DenyOrigin),
+        ("null", "greet", Decision::DenyOrigin),
+        ("", "greet", Decision::DenyOrigin),
+        ("", "", Decision::DenyOrigin),
+        ("long://other", "unknown", Decision::DenyOrigin),
+    ];
+
+    let mut failed: u8 = 0;
+    for (origin, command, expected) in table.iter() {
+        let got = policy.evaluate(origin, command);
+        if got != *expected {
+            eprintln!("FAIL evaluate({origin:?}, {command:?}) = {got:?}, expected {expected:?}");
+            failed += 1;
+        }
+    }
+    if policy.origin_allowed("") || !policy.origin_allowed(APP) {
+        eprintln!("FAIL origin_allowed");
+        failed += 1;
+    }
+
+    let empty = Policy::new();
+    for (origin, command, _) in table.iter() {
+        if empty.evaluate(origin, command) == Decision::Allow || empty.origin_allowed(origin) {
+            eprintln!("FAIL empty policy allowed ({origin:?}, {command:?})");
+            failed += 1;
+        }
+    }
+    if failed == 0 {
+        println!("permissions-test ok: {} cases", table.len() * 2 + 1);
+    }
+    failed
+}

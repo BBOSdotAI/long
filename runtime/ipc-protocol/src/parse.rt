@@ -1,0 +1,155 @@
+use crate::Json;
+use crate::number::number_end;
+use std::collections::BTreeMap;
+
+mod string;
+
+/// Deepest nesting of arrays and objects that `parse` accepts. It bounds the parser's recursion;
+/// the size of the input is bounded by C (`lng_set_limits`) before Rattle sees it.
+pub const MAX_DEPTH: u32 = 64;
+
+#[derive(Drop)]
+pub struct ParseError {
+    pub offset: usize,
+    pub reason: &'static str,
+}
+
+/// Parses one JSON value (RFC 8259) that fills all of `bytes`, apart from whitespace. Rejects
+/// invalid UTF-8, lone surrogates, duplicate keys and nesting deeper than `MAX_DEPTH`.
+pub fn parse(bytes: &[u8]) -> Result<Json, ParseError> {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => return Err(ParseError { offset: 0, reason: "invalid UTF-8" }),
+    };
+    let mut parser = Parser { text, bytes, pos: 0, depth: 0 };
+    let value = parser.value()?;
+    parser.skip_space();
+    if parser.pos != bytes.len() {
+        return Err(parser.error("trailing characters"));
+    }
+    Ok(value)
+}
+
+#[derive(Drop)]
+struct Parser<'a> {
+    text: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    depth: u32,
+}
+
+impl<'a> Parser<'a> {
+    fn error(&self, reason: &'static str) -> ParseError {
+        ParseError { offset: self.pos, reason }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        if self.pos < self.bytes.len() { Some(self.bytes[self.pos]) } else { None }
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        if self.peek() == Some(byte) {
+            self.pos += 1;
+            return true;
+        }
+        false
+    }
+
+    fn skip_space(&mut self) {
+        while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.peek() {
+            self.pos += 1;
+        }
+    }
+
+    fn value(&mut self) -> Result<Json, ParseError> {
+        self.skip_space();
+        match self.peek() {
+            Some(b'n') => self.literal("null", Json::Null),
+            Some(b't') => self.literal("true", Json::Bool(true)),
+            Some(b'f') => self.literal("false", Json::Bool(false)),
+            Some(b'"') => Ok(Json::String(self.string()?)),
+            Some(b'[') => self.array(),
+            Some(b'{') => self.object(),
+            Some(b'-' | b'0'..=b'9') => match number_end(self.bytes, self.pos) {
+                Some(end) => {
+                    let number = String::from(&self.text[self.pos..end]);
+                    self.pos = end;
+                    Ok(Json::Number(number))
+                }
+                None => Err(self.error("invalid number")),
+            },
+            Some(_) => Err(self.error("unexpected character")),
+            None => Err(self.error("unexpected end")),
+        }
+    }
+
+    fn literal(&mut self, word: &str, value: Json) -> Result<Json, ParseError> {
+        let end = self.pos + word.len();
+        if end <= self.bytes.len() && &self.bytes[self.pos..end] == word.as_bytes() {
+            self.pos = end;
+            return Ok(value);
+        }
+        Err(self.error("invalid literal"))
+    }
+
+    fn enter(&mut self) -> Result<(), ParseError> {
+        if self.depth == MAX_DEPTH {
+            return Err(self.error("nested too deeply"));
+        }
+        self.depth += 1;
+        self.pos += 1;
+        self.skip_space();
+        Ok(())
+    }
+
+    fn array(&mut self) -> Result<Json, ParseError> {
+        self.enter()?;
+        let mut items = Vec::new();
+        if !self.eat(b']') {
+            loop {
+                items.push(self.value()?);
+                self.skip_space();
+                if self.eat(b']') {
+                    break;
+                }
+                if !self.eat(b',') {
+                    return Err(self.error("expected ',' or ']'"));
+                }
+            }
+        }
+        self.depth -= 1;
+        Ok(Json::Array(items))
+    }
+
+    fn object(&mut self) -> Result<Json, ParseError> {
+        self.enter()?;
+        let mut fields = BTreeMap::new();
+        if !self.eat(b'}') {
+            loop {
+                self.skip_space();
+                if self.peek() != Some(b'"') {
+                    return Err(self.error("expected a key"));
+                }
+                let at = self.pos;
+                let key = self.string()?;
+                self.skip_space();
+                if !self.eat(b':') {
+                    return Err(self.error("expected ':'"));
+                }
+                let value = self.value()?;
+                if let Some(_) = fields.insert(key, value) {
+                    return Err(ParseError { offset: at, reason: "duplicate key" });
+                }
+                self.skip_space();
+                if self.eat(b'}') {
+                    break;
+                }
+                if !self.eat(b',') {
+                    return Err(self.error("expected ',' or '}'"));
+                }
+            }
+        }
+        self.depth -= 1;
+        Ok(Json::Object(fields))
+    }
+}

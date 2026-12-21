@@ -1,0 +1,72 @@
+use crate::app::App;
+use crate::command::{Command, Ctx};
+use crate::events::close_window;
+use crate::sys::{bytes, check, respond};
+use ipc_protocol::{error_reply, ok_reply, parse_request};
+use lng_sys::*;
+use permissions::Decision;
+
+pub(crate) fn on_message(app: &mut App, event: &LngEvent) {
+    let (status, body, ctx) = handle(app, bytes(event.origin, event.origin_len), event.flags, bytes(event.data, event.data_len));
+    respond(event.id, status, "application/json", &[], body.as_bytes());
+    let Ctx { outbox, close } = ctx;
+    for message in outbox.iter() {
+        // A stale generation means the page reloaded: the message is dropped (LNG_E_GONE).
+        check("lng_webview_post_message", lng_webview_post_message(event.handle, event.generation, message.as_bytes()));
+    }
+    if close && app.window != 0 {
+        close_window(app.window);
+    }
+}
+
+/// Decides one `fetch` to `long://ipc/` without touching the platform: the response status and
+/// JSON body, and what the command asked for in its `Ctx`. Public so that tests can send origins
+/// that a real page cannot produce.
+///
+/// Checks, in order: origin (the trust boundary, before the body is read), main frame, envelope,
+/// command, permission. 403 and 400 refuse the transport, with `id` null; 200 carries the reply,
+/// `ok` true or false.
+pub fn handle(app: &App, origin: &[u8], flags: u32, data: &[u8]) -> (u32, String, Ctx) {
+    let ctx = Ctx { outbox: Vec::new(), close: false };
+    let origin = match std::str::from_utf8(origin) {
+        Ok(origin) => origin,
+        Err(_) => "",
+    };
+    if !app.policy.origin_allowed(origin) {
+        return (403, refusal(origin, "origin_denied", "this origin may not call commands"), ctx);
+    }
+    // Advisory on Linux (Referer-based); the origin check above is the boundary.
+    if flags & LNG_F_MAIN_FRAME == 0 {
+        return (403, refusal(origin, "not_main_frame", "only the top frame may call commands"), ctx);
+    }
+    let envelope = match parse_request(data) {
+        Ok(envelope) => envelope,
+        Err(error) => return (400, refusal(origin, "bad_request", error.reason), ctx),
+    };
+
+    let mut handler: Option<Command> = None;
+    for (name, command) in app.commands.iter() {
+        if *name == envelope.cmd {
+            handler = Some(*command);
+        }
+    }
+    let handler = match handler {
+        Some(handler) => handler,
+        None => return (200, error_reply(Some(&envelope.id), "unknown_command", "no such command"), ctx),
+    };
+    if app.policy.evaluate(origin, &envelope.cmd) != Decision::Allow {
+        return (200, error_reply(Some(&envelope.id), "permission_denied", "this command is not allowed"), ctx);
+    }
+
+    let mut ctx = ctx;
+    let body = match handler(&mut ctx, &envelope.args) {
+        Ok(data) => ok_reply(&envelope.id, &data),
+        Err(error) => error_reply(Some(&envelope.id), &error.code, &error.message),
+    };
+    (200, body, ctx)
+}
+
+fn refusal(origin: &str, code: &str, message: &str) -> String {
+    eprintln!("long: refused IPC from {origin:?}: {code}: {message}");
+    error_reply(None, code, message)
+}

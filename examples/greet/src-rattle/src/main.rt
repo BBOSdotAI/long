@@ -1,0 +1,24 @@
+//! Greet: the smallest Long app. The page calls `greet` with `window.__long.invoke`.
+
+use long::{App, CommandError, Ctx, Json};
+
+fn greet(_ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
+    let name = match args.get("name") {
+        Some(Json::String(name)) => name.trim(),
+        _ => "",
+    };
+    if name.is_empty() {
+        return Err(CommandError::new("bad_args", "Please enter a name."));
+    }
+    Ok(Json::String(format!("Hello, {name}!")))
+}
+
+fn main() -> u8 {
+    App::builder()
+        .title("Greet")
+        .size(480, 320)
+        .assets(assets::FILES)
+        .command("greet", greet)
+        .allow("greet")
+        .run()
+}

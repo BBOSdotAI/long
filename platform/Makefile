@@ -20,7 +20,7 @@ export ASAN_OPTIONS := detect_leaks=1
 export LSAN_OPTIONS := suppressions=$(CURDIR)/tests/lsan.supp:print_suppressions=0
 endif
 
-SRC := common/handles.c common/errors.c linux/app.c linux/dispatch.c linux/window.c linux/webview.c linux/scheme.c
+SRC := common/handles.c common/errors.c linux/app.c linux/crash.c linux/dispatch.c linux/window.c linux/webview.c linux/scheme.c
 OBJ := $(SRC:%.c=$(OUT)/%.o)
 LIB := $(OUT)/liblng-platform.a
 HEADERS := include/lng_platform.h common/common.h linux/internal.h linux/bridge-script.h

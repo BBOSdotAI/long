@@ -2,7 +2,8 @@
 # Builds one program with the Rattle CLI path: bodies -> object -> imports -> cc image -> link.
 # Usage: spike/build.sh DIR [PKG_CONFIG_MODULE]...
 # Env: DEPS="CRATE_DIR..." library crates (src/lib.rt) that DIR uses, in dependency order;
-#      FOREIGN_STACK bytes; LDFLAGS for the image link; OUT_ROOT. A crate's name is its DIR's basename with '-' as '_'.
+#      FOREIGN_STACK bytes; LDFLAGS for the image link; OUT_ROOT; CRATE names the program crate.
+#      A crate's name is otherwise its DIR's basename with '-' as '_'.
 # Output: $OUT_ROOT/<name>/<name>.
 set -euo pipefail
 
@@ -22,10 +23,10 @@ below=(--interface "$LIB/core.rti" --interface "$LIB/std.rti" --codegen-interfac
 exports=(); objects=()
 for c in "${STD[@]}"; do exports+=("$LIB/$c.rtg"); objects+=("$LIB/$c.rts"); done
 
-# compile DIR ROOT: writes $OUT_ROOT/<name>/<name>.{rtb,rtg,rts}, and for a library also .rti/.rtc.
+# compile DIR ROOT [NAME]: writes $OUT_ROOT/<name>/<name>.{rtb,rtg,rts}, and for a library also .rti/.rtc.
 compile() {
   local dir name out
-  dir=$(realpath "$1"); name=$(basename "$dir" | tr - _); out=$OUT_ROOT/$name
+  dir=$(realpath "$1"); name=${3:-$(basename "$dir" | tr - _)}; out=$OUT_ROOT/$name
   mkdir -p "$out"
   rattle "$name" bodies --output "$out/$name.rtb" --export-output "$out/$name.rtg" "${below[@]}" "$dir/src/$2"
   rattle "$name" object --output "$out/$name.rts" "$out/$name.rtb" "${exports[@]}"
@@ -39,8 +40,8 @@ compile() {
 start=$SECONDS
 for dep in ${DEPS:-}; do compile "$dep" lib.rt; done
 src=$(realpath "$1"); shift
-name=$(basename "$src" | tr - _); out=$OUT_ROOT/$name
-compile "$src" main.rt
+name=${CRATE:-$(basename "$src" | tr - _)}; out=$OUT_ROOT/$name
+compile "$src" main.rt "$name"
 rattle "$name" imports --output "$out/imports.o" "${objects[@]}"
 
 cflags=(); libs=()

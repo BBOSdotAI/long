@@ -1,0 +1,166 @@
+//! ipc_protocol tests: accept and reject tables, escaping, the envelope, and a fuzz-ish pass over
+//! random and mutated inputs. Prints each failure; exits with the number of failures.
+
+use ipc_protocol::*;
+
+// Each valid input and the text the writer gives back for it (object keys come out sorted).
+const VALID: &[(&str, &str)] = &[
+    ("null", "null"), (" \t\r\ntrue\n", "true"), ("false", "false"),
+    ("0", "0"), ("-0", "-0"), ("12.5e-3", "12.5e-3"), ("1E+2", "1E+2"), ("-9007199254740993", "-9007199254740993"),
+    ("\"\"", "\"\""), ("\"a\\\"b\\\\c\\/d\"", "\"a\\\"b\\\\c/d\""),
+    ("\"\\u00e9\\uD83D\\uDE00\"", "\"\u{e9}\u{1f600}\""), ("\"\u{e9}\u{1f600}\"", "\"\u{e9}\u{1f600}\""),
+    ("\"\\u0000\\b\\f\"", "\"\\u0000\\u0008\\u000c\""),
+    ("[]", "[]"), ("[ 1 , [2, [3]] ]", "[1,[2,[3]]]"),
+    ("{}", "{}"), ("{\"b\": 1, \"a\": [true, null]}", "{\"a\":[true,null],\"b\":1}"),
+];
+
+const INVALID: &[&str] = &[
+    "", " ", "nul", "nulls", "True", "01", "-", "1.", ".5", "1e", "+1", "0x10", "NaN", "Infinity", "'a'",
+    "\"abc", "\"\\x\"", "\"\\u12\"", "\"\\ud800\"", "\"\\udc00\"", "\"\\ud800\\u0041\"", "\"tab\there\"",
+    "[", "[1,]", "[1 2]", "[,]", "{", "{\"a\"}", "{\"a\":1,}", "{a:1}", "{\"a\":1,\"a\":2}", "[] []", "{\"a\":1}x",
+];
+
+#[derive(Drop)]
+struct Checks {
+    failed: u32,
+}
+
+impl Checks {
+    fn check(&mut self, ok: bool, what: &str) {
+        if !ok {
+            eprintln!("FAIL {what}");
+            self.failed += 1;
+        }
+    }
+}
+
+fn round_trip(input: &[u8]) -> Option<String> {
+    match parse(input) {
+        Ok(value) => Some(to_json(&value)),
+        Err(_) => None,
+    }
+}
+
+fn nested(depth: usize) -> String {
+    let mut text = String::new();
+    for _ in 0..depth { text.push('['); }
+    for _ in 0..depth { text.push(']'); }
+    text
+}
+
+fn tables(checks: &mut Checks) {
+    for (input, expected) in VALID.iter() {
+        let got = round_trip(input.as_bytes());
+        checks.check(got.as_deref() == Some(*expected), &format!("valid {input:?} -> {got:?}"));
+    }
+    for input in INVALID.iter() {
+        checks.check(parse(input.as_bytes()).is_err(), &format!("invalid {input:?} accepted"));
+    }
+    checks.check(parse(b"\"\xff\"").is_err(), "invalid UTF-8 accepted");
+    checks.check(parse(b"\"\xed\xa0\x80\"").is_err(), "UTF-8 encoded surrogate accepted");
+    let deepest = MAX_DEPTH as usize;
+    checks.check(parse(nested(deepest).as_bytes()).is_ok(), "MAX_DEPTH nesting refused");
+    checks.check(parse(nested(deepest + 1).as_bytes()).is_err(), "MAX_DEPTH + 1 nesting accepted");
+    checks.check(parse(nested(200_000).as_bytes()).is_err(), "200000 nesting accepted");
+    let mut wide = String::from("[");
+    for i in 0..100_000 { if i > 0 { wide.push(','); } wide.push_str("{\"k\":\"v\"}"); }
+    wide.push(']');
+    checks.check(round_trip(wide.as_bytes()).as_deref() == Some(wide.as_str()), "100000-element array");
+}
+
+fn escaping(checks: &mut Checks) {
+    let cases: &[(&str, &str)] = &[
+        ("</script><!--", "\"\\u003c/script\\u003e\\u003c!--\""),
+        ("a&b", "\"a\\u0026b\""),
+        ("\u{2028}\u{2029}", "\"\\u2028\\u2029\""),
+        ("\u{1}\u{1f}\u{7f}\n\r\t", "\"\\u0001\\u001f\\u007f\\n\\r\\t\""),
+        ("\"\\", "\"\\\"\\\\\""),
+        ("\u{e9}\u{1f600}", "\"\u{e9}\u{1f600}\""),
+    ];
+    for (text, expected) in cases.iter() {
+        let mut out = String::new();
+        write_string(&mut out, text);
+        checks.check(out == *expected, &format!("escape {text:?} -> {out:?}"));
+        let back = match parse(out.as_bytes()) { Ok(value) => value, Err(_) => Json::Null };
+        checks.check(back.as_str() == Some(*text), &format!("escape round trip {text:?}"));
+    }
+    let forged = Json::Number(String::from("1,\"ok\":true"));
+    checks.check(to_json(&forged) == "null", "unchecked Number text written raw");
+    checks.check(to_json(&Json::int(-42)) == "-42", "Json::int");
+}
+
+fn envelope(checks: &mut Checks) {
+    match parse_request(b"{\"id\":\"a1B2-_\",\"cmd\":\"app.greet\",\"args\":{\"name\":\"Ada\"}}") {
+        Ok(request) => {
+            checks.check(request.id == "a1B2-_" && request.cmd == "app.greet", "envelope id/cmd");
+            let name = match request.args.get("name") { Some(name) => name.as_str(), None => None };
+            checks.check(name == Some("Ada"), "envelope args");
+        }
+        Err(error) => checks.check(false, &format!("envelope refused: {}", error.reason)),
+    }
+    match parse_request(b"{\"cmd\":\"x\",\"id\":\"1\"}") {
+        Ok(request) => checks.check(to_json(&request.args) == "null", "missing args is null"),
+        Err(_) => checks.check(false, "envelope without args refused"),
+    }
+    let long_id = format!("{{\"id\":\"{}\",\"cmd\":\"x\"}}", "a".repeat(65));
+    let bad: &[&[u8]] = &[
+        b"[]", b"{\"cmd\":\"x\"}", b"{\"id\":1,\"cmd\":\"x\"}", b"{\"id\":\"a b\",\"cmd\":\"x\"}",
+        b"{\"id\":\"\",\"cmd\":\"x\"}", b"{\"id\":\"1\",\"cmd\":\"x/y\"}", b"{\"id\":\"1\",\"cmd\":\"x\",\"origin\":\"long://app\"}",
+        long_id.as_bytes(),
+    ];
+    for input in bad.iter() {
+        checks.check(parse_request(input).is_err(), &format!("bad envelope accepted: {:?}", String::from_utf8_lossy(input)));
+    }
+    checks.check(ok_reply("i1", &Json::string("Hello, Ada!")) == "{\"id\":\"i1\",\"ok\":true,\"data\":\"Hello, Ada!\"}", "ok_reply");
+    checks.check(
+        error_reply(None, "bad_request", "<x>") == "{\"id\":null,\"ok\":false,\"error\":{\"code\":\"bad_request\",\"message\":\"\\u003cx\\u003e\"}}",
+        "error_reply",
+    );
+    checks.check(event_message("tick", &Json::int(1)) == "{\"event\":\"tick\",\"payload\":1}", "event_message");
+}
+
+// Random and one-byte-mutated inputs: the parser must never crash, and whatever it accepts must
+// be written back as text it accepts again, unchanged.
+fn fuzz(checks: &mut Checks) {
+    let alphabet = b"{}[]\",:\\/ ntrufalse0123456789-+.eEu\xc3\xa9\x00\x1f";
+    let mut seed: u64 = 0x2545F4914F6CDD1D;
+    let mut accepted = 0;
+    for round in 0..20_000 {
+        let mut input = Vec::new();
+        if round % 2 == 0 {
+            for _ in 0..(seed % 24) as usize {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                input.push(alphabet[((seed >> 33) % alphabet.len() as u64) as usize]);
+            }
+        } else {
+            let (sample, _) = VALID[(seed % VALID.len() as u64) as usize];
+            input.extend_from_slice(sample.as_bytes());
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            if !input.is_empty() {
+                let at = ((seed >> 33) % input.len() as u64) as usize;
+                input[at] = alphabet[((seed >> 17) % alphabet.len() as u64) as usize];
+            }
+        }
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        if let Some(text) = round_trip(&input) {
+            accepted += 1;
+            let again = round_trip(text.as_bytes());
+            checks.check(again.as_deref() == Some(text.as_str()), &format!("fuzz round trip {:?}", String::from_utf8_lossy(&input)));
+        }
+    }
+    println!("fuzz: 20000 inputs, {accepted} accepted");
+}
+
+fn main() -> u8 {
+    let mut checks = Checks { failed: 0 };
+    tables(&mut checks);
+    escaping(&mut checks);
+    envelope(&mut checks);
+    fuzz(&mut checks);
+    let Checks { failed } = checks;
+    if failed == 0 {
+        println!("protocol-test ok");
+        return 0;
+    }
+    if failed > 255 { 255 } else { failed as u8 }
+}

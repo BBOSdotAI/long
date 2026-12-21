@@ -10,7 +10,7 @@ This page says what Long trusts, what it checks, and what nobody has proved. Rea
 | WebKitGTK / WebView2 / WKWebView, GTK, libc | C/C++ | **Trusted, not verified.** Their bugs are our bugs. |
 | `long-platform` (`platform/`) | C | **Trusted, not verified.** It is small by design and holds no policy. |
 | Long runtime + app backend | Rattle | Compiled with `rattle build --unproved`. **No theorem covers the shipped binary.** |
-| Pure crates (`ipc-protocol`, `permissions`) | Rattle | May get proofs later. A proof covers that crate's logic only (see below). |
+| Pure crates (`ipc-protocol`, `permissions`) | Rattle | May get proofs later. A proof covers that crate's logic only (see below). Current status: [verification-status.md](verification-status.md). |
 
 ## What C enforces (transport, no policy)
 

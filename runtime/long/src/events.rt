@@ -1,0 +1,87 @@
+use crate::app::App;
+use crate::sys::{bytes, check, report};
+use crate::{assets, ipc};
+use lng_sys::*;
+use std::ffi::c_void;
+
+pub(crate) const APP_ORIGIN: &str = "long://app";
+const START_URL: &[u8] = b"long://app/";
+
+/// The one event handler. C never re-enters it and never calls it inside a lng_* call (D1-D4).
+pub(crate) extern "C" fn on_event(event: *const LngEvent, user: *mut c_void) {
+    // `user` is the `App` that `App::run` registered; it outlives the handler (S6).
+    let app = unsafe { &mut *(user as *mut App) };
+    let event = unsafe { &*event };
+    match event.kind {
+        LNG_EV_APP_READY => open_window(app),
+        LNG_EV_WINDOW_CLOSE_REQUESTED => close_window(event.handle),
+        LNG_EV_WINDOW_DESTROYED | LNG_EV_WEBVIEW_DESTROYED => forget(app, event.handle),
+        LNG_EV_IPC_MESSAGE => ipc::on_message(app, event),
+        LNG_EV_NAVIGATION_REQUEST => decide_navigation(event),
+        LNG_EV_SCHEME_REQUEST => assets::on_request(app, event),
+        _ => {} // WINDOW_RESIZED, and kinds of a later minor version
+    }
+}
+
+fn open_window(app: &mut App) {
+    let title = app.title.as_bytes();
+    let window_options = LngWindowOptions {
+        title: title.as_ptr(), title_len: title.len(), width: app.width, height: app.height,
+        flags: LNG_WINDOW_RESIZABLE | LNG_WINDOW_VISIBLE, reserved: 0,
+    };
+    let mut window: u64 = 0;
+    // Safe: the title pointer and length come from a live `String`.
+    let rc = unsafe { lng_window_create(&window_options, &mut window) };
+    if rc != LNG_OK {
+        report("lng_window_create", rc);
+        app.failed = true;
+        quit();
+        return;
+    }
+    app.window = window;
+    app.handles.push(window);
+
+    let flags = if app.devtools { LNG_WEBVIEW_DEVTOOLS } else { 0 };
+    let webview_options = LngWebviewOptions { url: START_URL.as_ptr(), url_len: START_URL.len(), flags, reserved: 0 };
+    let mut webview: u64 = 0;
+    let rc = unsafe { lng_webview_create(window, &webview_options, &mut webview) };
+    if rc != LNG_OK {
+        report("lng_webview_create", rc);
+        app.failed = true;
+        close_window(window);
+        return;
+    }
+    app.handles.push(webview);
+}
+
+/// The close is decided here, in Rattle: C never closes a window on its own (D6).
+pub(crate) fn close_window(window: u64) {
+    check("lng_window_destroy", lng_window_destroy(window));
+}
+
+/// A destroyed handle is dead (RT#7). Once none is left the app quits; `App::run` then shuts
+/// long-platform down (RT#6).
+fn forget(app: &mut App, handle: u64) {
+    app.handles.retain(|live| *live != handle);
+    if handle == app.window {
+        app.window = 0;
+    }
+    if app.handles.is_empty() {
+        quit();
+    }
+}
+
+fn quit() {
+    check("lng_quit", lng_quit());
+}
+
+/// Only the app's own pages load, in any frame; everything else, new windows included, is refused.
+/// Linux cannot tell frames apart here (docs/abi/long-platform.md), so the rule is frame-blind.
+fn decide_navigation(event: &LngEvent) {
+    let uri = bytes(event.uri, event.uri_len);
+    let allow = event.action != LNG_NAV_NEW_WINDOW && uri.starts_with(b"long://app/");
+    if !allow {
+        eprintln!("long: blocked navigation to {:?}", String::from_utf8_lossy(uri));
+    }
+    check("lng_navigation_decide", lng_navigation_decide(event.id, if allow { 1 } else { 0 }));
+}

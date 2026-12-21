@@ -1,0 +1,72 @@
+//! long::ipc::handle: every refusal and reply, including origins that a real page under the
+//! default CSP cannot produce (an opaque-origin frame cannot even run a script).
+
+use long::ipc::handle;
+use long::{App, CommandError, Ctx, Json};
+use lng_sys::LNG_F_MAIN_FRAME;
+
+const MAIN: u32 = LNG_F_MAIN_FRAME;
+const GREET: &[u8] = b"{\"id\":\"r1\",\"cmd\":\"greet\",\"args\":{\"name\":\"Ada\"}}";
+
+fn greet(_ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
+    match args.get("name") {
+        Some(Json::String(name)) => Ok(Json::String(format!("Hello, {name}!"))),
+        _ => Err(CommandError::new("bad_args", "greet needs a string `name`")),
+    }
+}
+
+fn secret(_ctx: &mut Ctx, _args: &Json) -> Result<Json, CommandError> {
+    Ok(Json::string("leaked"))
+}
+
+fn emit(ctx: &mut Ctx, _args: &Json) -> Result<Json, CommandError> {
+    ctx.emit("tick", &Json::int(1));
+    ctx.close_window();
+    Ok(Json::Null)
+}
+
+fn refused(code: &str) -> String {
+    format!("{{\"id\":null,\"ok\":false,\"error\":{{\"code\":\"{code}\",")
+}
+
+pub fn run() -> u32 {
+    let app = App::builder()
+        .command("greet", greet).allow("greet")
+        .command("emit", emit).allow("emit")
+        .command("secret", secret)
+        .allow("missing");
+    let ok = String::from("{\"id\":\"r1\",\"ok\":true,\"data\":\"Hello, Ada!\"}");
+    let cases: &[(&[u8], u32, &[u8], u32, String)] = &[
+        (b"long://app", MAIN, GREET, 200, ok),
+        (b"long://other", MAIN, GREET, 403, refused("origin_denied")),
+        (b"null", MAIN, GREET, 403, refused("origin_denied")),
+        (b"", MAIN, GREET, 403, refused("origin_denied")),
+        (b"long://app/", MAIN, GREET, 403, refused("origin_denied")),
+        (b"long://app\xff", MAIN, GREET, 403, refused("origin_denied")),
+        (b"long://other", MAIN, b"{", 403, refused("origin_denied")),
+        (b"long://app", 0, GREET, 403, refused("not_main_frame")),
+        (b"long://app", MAIN, b"{", 400, refused("bad_request")),
+        (b"long://app", MAIN, b"", 400, refused("bad_request")),
+        (b"long://app", MAIN, b"{\"id\":\"r2\",\"cmd\":\"nope\"}", 200, String::from("{\"id\":\"r2\",\"ok\":false,\"error\":{\"code\":\"unknown_command\",")),
+        (b"long://app", MAIN, b"{\"id\":\"r3\",\"cmd\":\"missing\"}", 200, String::from("{\"id\":\"r3\",\"ok\":false,\"error\":{\"code\":\"unknown_command\",")),
+        (b"long://app", MAIN, b"{\"id\":\"r4\",\"cmd\":\"secret\"}", 200, String::from("{\"id\":\"r4\",\"ok\":false,\"error\":{\"code\":\"permission_denied\",")),
+        (b"long://app", MAIN, b"{\"id\":\"r5\",\"cmd\":\"greet\",\"args\":{}}", 200, String::from("{\"id\":\"r5\",\"ok\":false,\"error\":{\"code\":\"bad_args\",")),
+    ];
+    let mut failed = 0;
+    for (origin, flags, data, status, prefix) in cases.iter() {
+        let (got_status, body, ctx) = handle(&app, origin, *flags, data);
+        drop(ctx);
+        if got_status != *status || !body.starts_with(prefix.as_str()) {
+            eprintln!("FAIL handle({:?}, {flags}, {:?}) = {got_status} {body}", String::from_utf8_lossy(origin), String::from_utf8_lossy(data));
+            failed += 1;
+        }
+    }
+    let (status, body, ctx) = handle(&app, b"long://app", MAIN, b"{\"id\":\"r6\",\"cmd\":\"emit\"}");
+    drop(ctx);
+    if status != 200 || body != "{\"id\":\"r6\",\"ok\":true,\"data\":null}" {
+        eprintln!("FAIL emit reply {status} {body}");
+        failed += 1;
+    }
+    println!("ipc: {} cases", cases.len() + 1);
+    failed
+}
