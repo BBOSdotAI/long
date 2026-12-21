@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      # Built and pushed from ci/toolchain.Dockerfile.
+      image: ghcr.io/bbosdotai/long-toolchain:3237c1496bb7
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      env:
+        # WebKit's bubblewrap sandbox cannot start in an unprivileged container. The pages are
+        # this repo's own test pages.
+        WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: make -C platform check
+      - run: make -C platform check ASAN=1
+      - run: make -C platform check RELEASE=1
+      - run: bash platform/tests/abi-layout/run.sh
+      - run: bash runtime/tests/run.sh
+      - run: pnpm test:e2e

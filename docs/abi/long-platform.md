@@ -49,7 +49,7 @@ Every function that returns `int32_t` returns `LNG_OK` or an `LNG_E_*` code. Onc
 | `lng_webview_navigate(wv, ptr, len)` | main | C copies the URL. The policy check still runs: Rattle gets a `NAVIGATION_REQUEST`. |
 | `lng_webview_post_message(wv, generation, ptr, len)` | main | C copies the bytes and passes them as a string argument to the bridge's fixed receive function, never by building script text. If `generation` is not the current one, C returns `LNG_E_GONE` and drops the message. |
 | `lng_navigation_decide(decision, allow)` | main | Answers one `NAVIGATION_REQUEST`, once. Returns `LNG_E_GONE` for an unknown, answered or cancelled id. |
-| `lng_scheme_respond(req, status, mime, headers, count, body, len)` | main | Answers one `SCHEME_REQUEST` or `IPC_MESSAGE`, once. C copies everything. Headers (CSP included) come from Rattle. On IPC responses C adds `Access-Control-Allow-Origin: long://app`. Returns `LNG_E_GONE` for an unknown, answered or cancelled id. |
+| `lng_scheme_respond(req, status, mime, headers, count, body, len)` | main | Answers one `SCHEME_REQUEST` or `IPC_MESSAGE`, once. C copies everything. Headers (CSP included) come from Rattle. On IPC responses C adds `Access-Control-Allow-Origin: long://app` unless Rattle set that header (clarified 2026-12-21: dev builds answer a dev-server origin). Returns `LNG_E_GONE` for an unknown, answered or cancelled id. |
 
 ## Events
 

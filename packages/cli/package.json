@@ -1,0 +1,13 @@
+{
+  "name": "@long/cli",
+  "version": "0.1.0",
+  "description": "Create, run and build Long apps.",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "long": "./src/cli.ts"
+  },
+  "files": [
+    "src"
+  ]
+}

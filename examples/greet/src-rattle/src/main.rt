@@ -14,10 +14,9 @@ fn greet(_ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
 }
 
 fn main() -> u8 {
-    App::builder()
+    bundle::apply(App::builder())
         .title("Greet")
         .size(480, 320)
-        .assets(assets::FILES)
         .command("greet", greet)
         .allow("greet")
         .run()

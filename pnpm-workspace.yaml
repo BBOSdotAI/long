@@ -1,0 +1,5 @@
+packages:
+  - packages/*
+  - examples/react
+minimumReleaseAgeExclude:
+  - vite@8.4.5

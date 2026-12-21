@@ -2,3 +2,6 @@ IDEA.md
 plans/
 docs/reports/
 .claude/
+node_modules/
+dist/
+examples/*/build/

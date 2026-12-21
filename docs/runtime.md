@@ -22,7 +22,7 @@ fn greet(_ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
 }
 
 fn main() -> u8 {
-    App::builder().title("Greet").assets(assets::FILES).command("greet", greet).allow("greet").run()
+    bundle::apply(App::builder()).title("Greet").command("greet", greet).allow("greet").run()
 }
 ```
 
@@ -31,14 +31,24 @@ fn main() -> u8 {
 - Handlers are sync and run on the main thread (ABI v0). `Ctx::emit(event, payload)` sends `{"event","payload"}` to the calling page's `window.__long.listen` callbacks, and `Ctx::close_window()` closes the window. Both take effect after the reply.
 - `run()` returns the exit status: 0, or 1 if long-platform failed or a handle outlived shutdown.
 
-Build and run (WSL, Ubuntu 24.04):
+`bundle` is generated per build target by `runtime/gen-bundle.sh` (Rattle has no `include_bytes!` and no build scripts). `bundle::apply` sets what differs between targets:
+
+| Target | Assets | Adds | long-platform |
+|---|---|---|---|
+| release | embedded | nothing | release: devtools always off |
+| test (`--test`) | embedded | the command `long.test.report`, which prints `long-test-report: <args JSON>` and closes the window | debug |
+| dev (`--dev URL`) | none: the page comes from the Vite server | `App::dev_server(URL)`: loads `http://localhost:PORT/`, allows exactly that origin and its navigations, devtools on | debug |
+
+A release binary contains no dev origin and no test command (RT#10): they exist only in generated code, and nothing at run time (no env var, no flag) adds an origin. `tests/e2e` checks the release binary for these markers.
+
+Apps with a frontend use the CLI ([README](../README.md)). Without one, in WSL:
 
 ```bash
-runtime/build-app.sh examples/greet/src-rattle examples/greet/web greet
+runtime/build-app.sh examples/greet/src-rattle greet --web examples/greet/web
 ~/long-build/apps/greet/greet
 ```
 
-`build-app.sh` builds long-platform, turns the web directory into an `assets` crate (`runtime/embed-assets.sh`, since Rattle has no `include_bytes!`; symlinks are skipped), then builds the runtime crates and the app with `spike/build.sh`, using a 1 MiB foreign stack. `RELEASE=1` links the release long-platform, which never enables devtools.
+`build-app.sh APP_DIR NAME [--web DIR] [--test] [--dev URL]` builds long-platform, the bundle crate, the runtime crates and the app with `spike/build.sh`, using a 1 MiB foreign stack. Symlinks in the web directory are skipped.
 
 ## IPC
 
@@ -46,7 +56,7 @@ A request is `fetch("long://ipc/", POST)` with the envelope `{"id","cmd","args"}
 
 | Check | Refusal | Status |
 |---|---|---|
-| `Origin` is allowed (`long://app` by default); the body is not read before this | `origin_denied` | 403 |
+| `Origin` is allowed (`long://app`, plus the dev server in a dev build); the body is not read before this | `origin_denied` | 403 |
 | main-frame flag (advisory on Linux) | `not_main_frame` | 403 |
 | envelope: JSON, depth <= 64, `id` 1-64 of `[A-Za-z0-9_-]`, `cmd` 1-128 of `[A-Za-z0-9_.:-]`, no other field | `bad_request` | 400 |
 | command is registered | `unknown_command` | 200 |
@@ -63,7 +73,8 @@ The JSON writer escapes `<`, `>`, `&`, U+2028 and U+2029 as well as quotes, back
 - Every `long://app` response carries this CSP (`long::assets::CSP`):
   `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src long://ipc; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
   Inline scripts and `eval` do not run. Under this CSP an opaque-origin (sandboxed) frame runs no script at all.
-- Navigations load only `long://app/...` URLs, in any frame. Everything else, new windows included, is refused and logged.
+- Navigations load only `long://app/...` URLs (and the dev server's, in a dev build), in any frame. Everything else, new windows included, is refused and logged.
+- A reply to an allowed origin carries `Access-Control-Allow-Origin` with that origin, so a dev-server page can read it. C answers everything else with `long://app`.
 
 ## Lifecycle and shutdown
 

@@ -21,7 +21,9 @@ static void finish(WebKitURISchemeRequest *request, guint status, const char *mi
     webkit_uri_scheme_response_set_status(response, status, NULL);
     webkit_uri_scheme_response_set_content_type(response, mime);
     if (!headers) headers = soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
-    if (ipc) soup_message_headers_replace(headers, "Access-Control-Allow-Origin", "long://app");
+    /* Rattle may name another allowed origin (a dev server); C's own refusals keep long://app. */
+    if (ipc && !soup_message_headers_get_one(headers, "Access-Control-Allow-Origin"))
+        soup_message_headers_replace(headers, "Access-Control-Allow-Origin", "long://app");
     webkit_uri_scheme_response_set_http_headers(response, headers); /* takes ownership */
     webkit_uri_scheme_request_finish_with_response(request, response);
     g_object_unref(response);

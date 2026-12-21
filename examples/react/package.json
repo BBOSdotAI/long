@@ -1,0 +1,21 @@
+{
+  "name": "greet-react",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "long dev",
+    "build": "long build"
+  },
+  "dependencies": {
+    "@long/api": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@long/cli": "workspace:*",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "vite": "8.4.5"
+  }
+}

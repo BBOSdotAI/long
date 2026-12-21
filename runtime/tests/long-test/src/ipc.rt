@@ -67,6 +67,21 @@ pub fn run() -> u32 {
         eprintln!("FAIL emit reply {status} {body}");
         failed += 1;
     }
-    println!("ipc: {} cases", cases.len() + 1);
+
+    // A dev build allows exactly its dev server's origin, on top of long://app.
+    let dev = App::builder().dev_server("http://localhost:5173/").command("greet", greet).allow("greet");
+    let dev_cases: &[(&[u8], u32)] = &[
+        (b"http://localhost:5173", 200), (b"long://app", 200), (b"http://localhost:5174", 403),
+        (b"http://127.0.0.1:5173", 403), (b"http://localhost:5173/", 403), (b"https://localhost:5173", 403),
+    ];
+    for (origin, expected) in dev_cases.iter() {
+        let (status, body, ctx) = handle(&dev, origin, MAIN, GREET);
+        drop(ctx);
+        if status != *expected {
+            eprintln!("FAIL dev handle({:?}) = {status} {body}", String::from_utf8_lossy(origin));
+            failed += 1;
+        }
+    }
+    println!("ipc: {} cases", cases.len() + 1 + dev_cases.len());
     failed
 }

@@ -1,14 +1,22 @@
 use crate::app::App;
 use crate::command::{Command, Ctx};
 use crate::events::close_window;
-use crate::sys::{bytes, check, respond};
+use crate::sys::{bytes, check, header, respond};
 use ipc_protocol::{error_reply, ok_reply, parse_request};
 use lng_sys::*;
 use permissions::Decision;
 
 pub(crate) fn on_message(app: &mut App, event: &LngEvent) {
-    let (status, body, ctx) = handle(app, bytes(event.origin, event.origin_len), event.flags, bytes(event.data, event.data_len));
-    respond(event.id, status, "application/json", &[], body.as_bytes());
+    let origin = bytes(event.origin, event.origin_len);
+    let (status, body, ctx) = handle(app, origin, event.flags, bytes(event.data, event.data_len));
+    // An allowed origin may read its reply: C's default `long://app` would hide it from a dev server.
+    match std::str::from_utf8(origin) {
+        Ok(origin) if app.policy.origin_allowed(origin) => {
+            let headers = [header("Access-Control-Allow-Origin", origin)];
+            respond(event.id, status, "application/json", &headers, body.as_bytes());
+        }
+        _ => respond(event.id, status, "application/json", &[], body.as_bytes()),
+    }
     let Ctx { outbox, close } = ctx;
     for message in outbox.iter() {
         // A stale generation means the page reloaded: the message is dropped (LNG_E_GONE).

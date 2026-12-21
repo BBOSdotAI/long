@@ -19,10 +19,10 @@ DEPS=$runtime LDFLAGS="$HOME/long-build/platform/liblng-platform.a" \
 "$OUT_ROOT/long_test/long_test"
 
 # The example has no test page; building it checks that it still compiles.
-bash "$root/runtime/build-app.sh" "$root/examples/greet/src-rattle" "$root/examples/greet/web" greet >/dev/null
+bash "$root/runtime/build-app.sh" "$root/examples/greet/src-rattle" greet --web "$root/examples/greet/web" >/dev/null
 
 app=$root/runtime/tests/e2e-app
-bash "$root/runtime/build-app.sh" "$app" "$app/web" e2e_app >/dev/null
+bash "$root/runtime/build-app.sh" "$app" e2e_app --web "$app/web" >/dev/null
 # xvfb-run sends the app's stderr to stdout, so both go to the log.
 log=$OUT_ROOT/e2e_app/output.log
 "${gui[@]}" "$OUT_ROOT/e2e_app/e2e_app" >"$log" 2>&1 || { cat "$log"; exit 1; }

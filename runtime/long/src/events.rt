@@ -5,7 +5,7 @@ use lng_sys::*;
 use std::ffi::c_void;
 
 pub(crate) const APP_ORIGIN: &str = "long://app";
-const START_URL: &[u8] = b"long://app/";
+pub(crate) const START_URL: &str = "long://app/";
 
 /// The one event handler. C never re-enters it and never calls it inside a lng_* call (D1-D4).
 pub(crate) extern "C" fn on_event(event: *const LngEvent, user: *mut c_void) {
@@ -17,7 +17,7 @@ pub(crate) extern "C" fn on_event(event: *const LngEvent, user: *mut c_void) {
         LNG_EV_WINDOW_CLOSE_REQUESTED => close_window(event.handle),
         LNG_EV_WINDOW_DESTROYED | LNG_EV_WEBVIEW_DESTROYED => forget(app, event.handle),
         LNG_EV_IPC_MESSAGE => ipc::on_message(app, event),
-        LNG_EV_NAVIGATION_REQUEST => decide_navigation(event),
+        LNG_EV_NAVIGATION_REQUEST => decide_navigation(app, event),
         LNG_EV_SCHEME_REQUEST => assets::on_request(app, event),
         _ => {} // WINDOW_RESIZED, and kinds of a later minor version
     }
@@ -42,8 +42,10 @@ fn open_window(app: &mut App) {
     app.handles.push(window);
 
     let flags = if app.devtools { LNG_WEBVIEW_DEVTOOLS } else { 0 };
-    let webview_options = LngWebviewOptions { url: START_URL.as_ptr(), url_len: START_URL.len(), flags, reserved: 0 };
+    let url = app.start_url.as_bytes();
+    let webview_options = LngWebviewOptions { url: url.as_ptr(), url_len: url.len(), flags, reserved: 0 };
     let mut webview: u64 = 0;
+    // Safe: the URL pointer and length come from a live `String`.
     let rc = unsafe { lng_webview_create(window, &webview_options, &mut webview) };
     if rc != LNG_OK {
         report("lng_webview_create", rc);
@@ -75,11 +77,16 @@ fn quit() {
     check("lng_quit", lng_quit());
 }
 
-/// Only the app's own pages load, in any frame; everything else, new windows included, is refused.
-/// Linux cannot tell frames apart here (docs/abi/long-platform.md), so the rule is frame-blind.
-fn decide_navigation(event: &LngEvent) {
+/// Only the app's own pages load (and the dev server's, in a dev build), in any frame; everything
+/// else, new windows included, is refused. Linux cannot tell frames apart here
+/// (docs/abi/long-platform.md), so the rule is frame-blind.
+fn decide_navigation(app: &App, event: &LngEvent) {
     let uri = bytes(event.uri, event.uri_len);
-    let allow = event.action != LNG_NAV_NEW_WINDOW && uri.starts_with(b"long://app/");
+    let dev = !app.dev_origin.is_empty()
+        && uri.starts_with(app.dev_origin.as_bytes())
+        && uri.len() > app.dev_origin.len()
+        && uri[app.dev_origin.len()] == b'/';
+    let allow = event.action != LNG_NAV_NEW_WINDOW && (uri.starts_with(b"long://app/") || dev);
     if !allow {
         eprintln!("long: blocked navigation to {:?}", String::from_utf8_lossy(uri));
     }

@@ -75,9 +75,8 @@ fn done(ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
 }
 
 fn main() -> u8 {
-    let status = App::builder()
+    let status = bundle::apply(App::builder())
         .title("long e2e")
-        .assets(assets::FILES)
         .devtools(true)
         .command("greet", greet).allow("greet")
         .command("echo", echo).allow("echo")

@@ -3,7 +3,7 @@
 //! serves, which navigations load, and the lifecycle and shutdown order.
 //!
 //! ```ignore
-//! App::builder().title("Greet").assets(assets::FILES).command("greet", greet).allow("greet").run()
+//! bundle::apply(App::builder()).title("Greet").command("greet", greet).allow("greet").run()
 //! ```
 
 mod app;
@@ -15,4 +15,4 @@ mod sys;
 
 pub use app::{App, Asset};
 pub use command::{Command, CommandError, Ctx};
-pub use ipc_protocol::Json;
+pub use ipc_protocol::{Json, to_json};
