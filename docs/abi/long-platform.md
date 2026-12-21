@@ -1,4 +1,4 @@
-# long-platform ABI v0.1
+# long-platform ABI v0.2
 
 This is the C ABI between the Long runtime, written in Rattle, and `long-platform`, the thin C layer over GTK3 + WebKitGTK 4.1 (and later Win32/WebView2 and Cocoa/WKWebView).
 
@@ -47,7 +47,7 @@ Every function that returns `int32_t` returns `LNG_OK` or an `LNG_E_*` code. Onc
 | `lng_window_destroy(w)` | main | Destroys the window and its webview. `WINDOW_DESTROYED` / `WEBVIEW_DESTROYED` arrive later, queued. A second call returns `LNG_E_GONE` with no effect. |
 | `lng_webview_create(w, opts, *out)` | main | At most one per window in v0, otherwise `LNG_E_STATE`. C copies `opts->url`. The webview dies with its window. |
 | `lng_webview_navigate(wv, ptr, len)` | main | C copies the URL. The policy check still runs: Rattle gets a `NAVIGATION_REQUEST`. |
-| `lng_webview_post_message(wv, generation, ptr, len)` | main | C copies the bytes and passes them as a string argument to the bridge's fixed receive function, never by building script text. If `generation` is not the current one, C returns `LNG_E_GONE` and drops the message. |
+| `lng_webview_post_message(wv, generation, ptr, len)` | main | C copies the bytes and passes them as a string argument to the bridge's fixed receive function, never by building script text. If `generation` is 0 or does not match the current committed generation, C returns `LNG_E_GONE` and drops the message. |
 | `lng_navigation_decide(decision, allow)` | main | Answers one `NAVIGATION_REQUEST`, once. Returns `LNG_E_GONE` for an unknown, answered or cancelled id. |
 | `lng_scheme_respond(req, status, mime, headers, count, body, len)` | main | Answers one `SCHEME_REQUEST` or `IPC_MESSAGE`, once. C copies everything. Headers (CSP included) come from Rattle. On IPC responses C adds `Access-Control-Allow-Origin: long://app` unless Rattle set that header (clarified 2026-12-21: dev builds answer a dev-server origin). Returns `LNG_E_GONE` for an unknown, answered or cancelled id. |
 
@@ -65,6 +65,7 @@ Every function that returns `int32_t` returns `LNG_OK` or an `LNG_E_*` code. Onc
 | `IPC_MESSAGE` | webview | request | `origin`, `uri` (frame), `generation`, `flags`, `data` (body) | check the origin first (the boundary), then the main-frame flag, then answer with `lng_scheme_respond` |
 | `NAVIGATION_REQUEST` | webview | decision | `uri` (target), `action`, `flags`, `generation` | call `lng_navigation_decide`. Subframe loads arrive here too. New-window requests are denied unless Rattle allows them, and v0 opens no second WebView even when allowed. |
 | `SCHEME_REQUEST` | webview | request | `uri`, `method`, `data`, `generation` | answer with `lng_scheme_respond` (assets for `long://app/...`) |
+| `WEBVIEW_COMMITTED` | webview | 0 | `generation` (v0.2) | track the committed navigation generation for cross-window `emit_to`/`emit_all` |
 
 Ids are `uint64_t`, start at 1 and are never reused within a process. Handles pack a slot index and a generation, so a dead handle never matches a new window.
 

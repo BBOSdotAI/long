@@ -16,7 +16,7 @@ static char alternate_stack[64 * 1024]; /* a stack overflow leaves no room on th
 
 static const char *const KIND_NAMES[] = {"",           "APP_READY",   "WINDOW_CLOSE_REQUESTED", "WINDOW_RESIZED",
                                          "WINDOW_DESTROYED", "WEBVIEW_DESTROYED", "IPC_MESSAGE",
-                                         "NAVIGATION_REQUEST", "SCHEME_REQUEST"};
+                                         "NAVIGATION_REQUEST", "SCHEME_REQUEST", "WEBVIEW_COMMITTED"};
 
 static void say(const char *text) { /* async-signal-safe */
     ssize_t ignored = write(2, text, strlen(text));

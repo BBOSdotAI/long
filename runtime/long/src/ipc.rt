@@ -3,9 +3,11 @@ use crate::command::{AsyncCtx, Ctx, Handler};
 use crate::events::close_window;
 use crate::pool::AsyncJob;
 use crate::sys::{bytes, check, header, try_respond};
+use crate::windows::apply_action;
 use ipc_protocol::{Request, error_reply, ok_reply, parse_request};
 use lng_sys::*;
 use permissions::Decision;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
 fn respond_json(app: &App, request_id: u64, origin: &str, status: u32, body: &str) -> i32 {
@@ -15,6 +17,15 @@ fn respond_json(app: &App, request_id: u64, origin: &str, status: u32, body: &st
     } else {
         try_respond(request_id, status, "application/json", &[], body.as_bytes())
     }
+}
+
+fn caller_window(app: &App, webview: u64) -> (String, u64) {
+    for live in app.windows.iter() {
+        if live.webview == webview {
+            return (live.label.clone(), live.window);
+        }
+    }
+    (String::from("main"), 0)
 }
 
 pub(crate) fn on_message(app: &mut App, event: &LngEvent) {
@@ -27,28 +38,36 @@ pub(crate) fn on_message(app: &mut App, event: &LngEvent) {
             return;
         }
     };
+    let (label, window) = caller_window(app, event.handle);
     match handler {
         Handler::Sync(func) => {
-            let mut ctx = Ctx { outbox: Vec::new(), close: false };
+            let mut ctx = Ctx { label, outbox: Vec::new(), actions: Vec::new(), close: false };
             let body = match func(&mut ctx, &envelope.args) {
                 Ok(result) => ok_reply(&envelope.id, &result),
                 Err(error) => error_reply(Some(&envelope.id), &error.code, &error.message),
             };
             let rc = respond_json(app, event.id, &origin, 200, &body);
-            let Ctx { outbox, close } = ctx;
-            for message in outbox.iter() {
-                check("lng_webview_post_message", lng_webview_post_message(event.handle, event.generation, message.as_bytes()));
-            }
-            if rc == LNG_OK && close && app.window != 0 {
-                close_window(app.window);
+            let Ctx { outbox, actions, close, .. } = ctx;
+            if rc == LNG_OK {
+                for message in outbox.iter() {
+                    check("lng_webview_post_message", lng_webview_post_message(event.handle, event.generation, message.as_bytes()));
+                }
+                for action in actions {
+                    apply_action(app, action);
+                }
+                if close && window != 0 {
+                    close_window(window);
+                }
             }
         }
         Handler::Async(func) => {
             let ctx = AsyncCtx {
+                label,
                 webview: event.handle,
-                window: app.window,
+                window,
                 generation: event.generation,
                 close: AtomicBool::new(false),
+                actions: Mutex::new(Vec::new()),
             };
             let job = AsyncJob {
                 handler: func,
@@ -70,11 +89,14 @@ pub(crate) fn on_message(app: &mut App, event: &LngEvent) {
     }
 }
 
-/// Decides one `fetch` to `long://ipc/` without touching the platform: the response status and
-/// JSON body, and what the command asked for in its `Ctx`. Public so that tests can send origins
-/// that a real page cannot produce.
+/// Pure IPC decision helper for unit tests (`label = "main"`).
 pub fn handle(app: &App, origin: &[u8], flags: u32, data: &[u8]) -> (u32, String, Ctx) {
-    let mut ctx = Ctx { outbox: Vec::new(), close: false };
+    handle_with_label(app, "main", origin, flags, data)
+}
+
+/// Pure IPC decision helper for unit tests with an explicit window label.
+pub fn handle_with_label(app: &App, label: &str, origin: &[u8], flags: u32, data: &[u8]) -> (u32, String, Ctx) {
+    let mut ctx = Ctx { label: String::from(label), outbox: Vec::new(), actions: Vec::new(), close: false };
     let (_, envelope, handler) = match validate(app, origin, flags, data) {
         Ok(valid) => valid,
         Err((_, status, body)) => return (status, body, ctx),

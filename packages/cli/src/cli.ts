@@ -52,23 +52,26 @@ function build(dir: string, target: string): void {
 
 async function waitFor(url: string, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
+  let last = 'no response';
   while (Date.now() < deadline) {
     try {
-      if ((await fetch(url)).ok) return;
-    } catch {
-      // not listening yet
+      const res = await fetch(url);
+      if (res.ok) return;
+      last = `HTTP ${res.status}`;
+    } catch (err) {
+      last = err instanceof Error ? err.message : String(err);
     }
     await new Promise((done) => setTimeout(done, 200));
   }
-  throw new CliError(`no dev server at ${url}`);
+  throw new CliError(`no dev server at ${url}: ${last}`);
 }
 
 async function dev(dir: string, port: number, selfTest: boolean): Promise<number> {
   const url = `http://localhost:${port}/`;
-  // Its own process group: pnpm starts vite as a grandchild, and the whole group must stop with us.
+  // Keep stdin as an open pipe so Vite does not exit on immediate EOF in non-interactive CI runners.
   const vite = spawn('pnpm', ['exec', 'vite', '--port', String(port), '--strictPort', ...(selfTest ? ['--mode', 'test'] : [])], {
     cwd: dir,
-    stdio: 'inherit',
+    stdio: ['pipe', 'inherit', 'inherit'],
     detached: true,
   });
   try {
@@ -77,7 +80,10 @@ async function dev(dir: string, port: number, selfTest: boolean): Promise<number
     const app = spawnSync(binary, [], { stdio: 'inherit' });
     return app.status ?? 1;
   } finally {
-    if (vite.pid) process.kill(-vite.pid, 'SIGTERM');
+    vite.stdin?.end();
+    if (vite.pid) {
+      try { process.kill(-vite.pid, 'SIGTERM'); } catch { /* already exited */ }
+    }
   }
 }
 

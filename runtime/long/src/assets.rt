@@ -25,10 +25,7 @@ pub(crate) fn on_request(app: &App, event: &LngEvent) {
     respond(event.id, 404, "text/plain", &headers, b"not found")
 }
 
-/// The asset name for a `long://app/...` URI, or `None` (RT#13). The query and fragment are
-/// dropped and the path is percent-decoded exactly once; then each `/`-separated segment must be
-/// a plain name: not empty, `.` or `..`, and free of `\` and NUL. A path ending in `/` (or the
-/// bare root) names that directory's `index.html`. Embedded assets have no symlinks to follow.
+/// The asset name for a `long://app/...` URI, or `None` (RT#13).
 pub fn asset_path(uri: &[u8]) -> Option<String> {
     let prefix = b"long://app/";
     if !uri.starts_with(prefix) {
@@ -42,36 +39,72 @@ pub fn asset_path(uri: &[u8]) -> Option<String> {
             break;
         }
     }
-    let mut decoded = Vec::new();
-    let mut index = 0;
-    while index < end {
-        if rest[index] == b'%' {
-            let high = hex_digit(rest, index + 1, end)?;
-            let low = hex_digit(rest, index + 2, end)?;
-            decoded.push(high * 16 + low);
-            index += 3;
-        } else {
-            decoded.push(rest[index]);
-            index += 1;
-        }
-    }
-    let mut path = match String::from_utf8(decoded) {
-        Ok(path) => path,
-        Err(_) => return None,
-    };
+    let mut path = percent_decode(&rest[..end])?;
     if path.is_empty() || path.ends_with('/') {
         path.push_str("index.html");
     }
-    for segment in path.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." || segment.contains('\\') || segment.contains('\0') {
-            return None;
-        }
+    if !valid_segments(&path, false) {
+        return None;
     }
     Some(path)
 }
 
-fn hex_digit(bytes: &[u8], index: usize, end: usize) -> Option<u8> {
-    if index >= end {
+/// Validates a relative window path (RT#13 / RTv2#14) for `WindowConfig::path`: strips at most
+/// one leading `/`, single-pass percent-decodes, and rejects traversal, `@fs`, `\`, `\0`, `://`.
+pub fn validate_relative_path(raw: &str) -> Option<String> {
+    if raw.contains("://") {
+        return None;
+    }
+    let trimmed = raw.strip_prefix('/').unwrap_or(raw);
+    if trimmed.is_empty() {
+        return Some(String::new());
+    }
+    if trimmed.ends_with('/') || trimmed.contains('?') || trimmed.contains('#') {
+        return None;
+    }
+    let decoded = percent_decode(trimmed.as_bytes())?;
+    if decoded.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'%' || b == b'?' || b == b'#')
+        || !valid_segments(&decoded, true)
+    {
+        return None;
+    }
+    Some(decoded)
+}
+
+fn percent_decode(bytes: &[u8]) -> Option<String> {
+    let mut decoded = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex_digit(bytes, index + 1)?;
+            let low = hex_digit(bytes, index + 2)?;
+            decoded.push(high * 16 + low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    match String::from_utf8(decoded) {
+        Ok(path) => Some(path),
+        Err(_) => None,
+    }
+}
+
+fn valid_segments(path: &str, block_fs: bool) -> bool {
+    for segment in path.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." || segment.contains('\\') || segment.contains('\0') {
+            return false;
+        }
+        if block_fs && segment.eq_ignore_ascii_case("@fs") {
+            return false;
+        }
+    }
+    true
+}
+
+fn hex_digit(bytes: &[u8], index: usize) -> Option<u8> {
+    if index >= bytes.len() {
         return None;
     }
     match bytes[index] {

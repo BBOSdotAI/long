@@ -1,7 +1,11 @@
+use crate::app::App;
+use crate::events::active_app_ptr;
 use crate::sys::{check, post_task};
+use crate::windows::{WindowAction, WindowConfig, apply_action, caller_matches};
 use ipc_protocol::{Json, event_message};
 use lng_sys::lng_webview_post_message;
 use std::ffi::c_void;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A sync command handler executed on the main thread. Return `Err` for expected failures:
@@ -30,22 +34,54 @@ impl CommandError {
     }
 }
 
-/// What a sync command can do besides answering. Both take effect after the reply is sent.
+/// What a sync command can do besides answering. Emits and actions apply after the reply succeeds.
 #[derive(Drop)]
 pub struct Ctx {
+    pub(crate) label: String,
     pub(crate) outbox: Vec<String>,
+    pub(crate) actions: Vec<WindowAction>,
     pub(crate) close: bool,
 }
 
 impl Ctx {
-    /// Sends `{"event":event,"payload":payload}` to the listeners of the calling page.
+    pub fn window_label(&self) -> &str {
+        self.label.as_str()
+    }
+
     pub fn emit(&mut self, event: &str, payload: &Json) {
         self.outbox.push(event_message(event, payload));
     }
 
-    /// Closes the window, which ends the app once its handles are gone.
+    pub fn emit_to(&mut self, label: &str, event: &str, payload: &Json) {
+        self.actions.push(WindowAction::EmitTo { label: String::from(label), message: event_message(event, payload) });
+    }
+
+    pub fn emit_all(&mut self, event: &str, payload: &Json) {
+        self.actions.push(WindowAction::EmitAll { message: event_message(event, payload) });
+    }
+
+    pub fn open_window(&mut self, config: WindowConfig) {
+        self.actions.push(WindowAction::Open(config));
+    }
+
     pub fn close_window(&mut self) {
         self.close = true;
+    }
+
+    pub fn close_window_label(&mut self, label: &str) {
+        self.actions.push(WindowAction::CloseLabel(String::from(label)));
+    }
+
+    pub fn set_window_title(&mut self, label: &str, title: &str) {
+        self.actions.push(WindowAction::SetTitle { label: String::from(label), title: String::from(title) });
+    }
+
+    pub fn set_window_size(&mut self, label: &str, width: u32, height: u32) {
+        self.actions.push(WindowAction::SetSize { label: String::from(label), width, height });
+    }
+
+    pub fn set_window_visible(&mut self, label: &str, visible: bool) {
+        self.actions.push(WindowAction::SetVisible { label: String::from(label), visible });
     }
 }
 
@@ -61,38 +97,92 @@ extern "C" fn on_emit(user: *mut c_void, cancelled: u32) {
     if cancelled != 0 {
         return;
     }
-    check(
-        "lng_webview_post_message",
-        lng_webview_post_message(task.webview, task.generation, task.message.as_bytes()),
-    );
+    check("lng_webview_post_message", lng_webview_post_message(task.webview, task.generation, task.message.as_bytes()));
+}
+
+#[derive(Drop)]
+struct MidFlightEmit {
+    caller_webview: u64,
+    caller_generation: u64,
+    action: WindowAction,
+}
+
+extern "C" fn on_midflight_emit(user: *mut c_void, cancelled: u32) {
+    let task = unsafe { Box::from_raw(user as *mut MidFlightEmit) };
+    if cancelled != 0 {
+        return;
+    }
+    let ptr = active_app_ptr();
+    if ptr == 0 {
+        return;
+    }
+    let app = unsafe { &mut *(ptr as *mut App) };
+    if caller_matches(app, task.caller_webview, task.caller_generation) {
+        apply_action(app, task.action);
+    }
 }
 
 /// Context passed to an `AsyncCommand` on a worker thread. Carries only handle IDs (no `*mut App`).
 #[derive(Drop)]
 pub struct AsyncCtx {
+    pub(crate) label: String,
     pub(crate) webview: u64,
     pub(crate) window: u64,
     pub(crate) generation: u64,
     pub(crate) close: AtomicBool,
+    pub(crate) actions: Mutex<Vec<WindowAction>>,
 }
 
 impl AsyncCtx {
-    /// Streams a progress event immediately to the calling page at its captured generation (RT#5).
+    pub fn window_label(&self) -> &str {
+        self.label.as_str()
+    }
+
     pub fn emit(&self, event: &str, payload: &Json) {
-        let task = Box::new(EmitTask {
-            webview: self.webview,
-            generation: self.generation,
-            message: event_message(event, payload),
-        });
+        let task = Box::new(EmitTask { webview: self.webview, generation: self.generation, message: event_message(event, payload) });
         let _ = post_task(on_emit, task);
     }
 
-    /// Requests closing the calling window after the reply succeeds (`rc == LNG_OK`).
+    pub fn emit_to(&self, label: &str, event: &str, payload: &Json) {
+        let action = WindowAction::EmitTo { label: String::from(label), message: event_message(event, payload) };
+        let _ = post_task(on_midflight_emit, Box::new(MidFlightEmit { caller_webview: self.webview, caller_generation: self.generation, action }));
+    }
+
+    pub fn emit_all(&self, event: &str, payload: &Json) {
+        let action = WindowAction::EmitAll { message: event_message(event, payload) };
+        let _ = post_task(on_midflight_emit, Box::new(MidFlightEmit { caller_webview: self.webview, caller_generation: self.generation, action }));
+    }
+
+    pub fn open_window(&self, config: WindowConfig) {
+        self.actions.lock().push(WindowAction::Open(config));
+    }
+
     pub fn close_window(&self) {
         self.close.store(true, Ordering::SeqCst);
     }
 
+    pub fn close_window_label(&self, label: &str) {
+        self.actions.lock().push(WindowAction::CloseLabel(String::from(label)));
+    }
+
+    pub fn set_window_title(&self, label: &str, title: &str) {
+        self.actions.lock().push(WindowAction::SetTitle { label: String::from(label), title: String::from(title) });
+    }
+
+    pub fn set_window_size(&self, label: &str, width: u32, height: u32) {
+        self.actions.lock().push(WindowAction::SetSize { label: String::from(label), width, height });
+    }
+
+    pub fn set_window_visible(&self, label: &str, visible: bool) {
+        self.actions.lock().push(WindowAction::SetVisible { label: String::from(label), visible });
+    }
+
     pub(crate) fn should_close(&self) -> bool {
         self.close.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn take_actions(&self) -> Vec<WindowAction> {
+        let mut guard = self.actions.lock();
+        std::mem::take(&mut *guard)
     }
 }

@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 #define LNG_ABI_MAJOR 0u
-#define LNG_ABI_MINOR 1u
+#define LNG_ABI_MINOR 2u
 
 /* Status codes. Every int32_t-returning call uses these; details via lng_last_error. */
 #define LNG_OK 0
@@ -34,6 +34,7 @@ extern "C" {
 #define LNG_EV_IPC_MESSAGE 6u
 #define LNG_EV_NAVIGATION_REQUEST 7u
 #define LNG_EV_SCHEME_REQUEST 8u
+#define LNG_EV_WEBVIEW_COMMITTED 9u
 
 /* LngEvent.flags */
 #define LNG_F_MAIN_FRAME 1u

@@ -1,8 +1,9 @@
 //! long::ipc::handle: every refusal and reply, including origins that a real page under the
 //! default CSP cannot produce (an opaque-origin frame cannot even run a script).
 
-use long::ipc::handle;
-use long::{App, AsyncCtx, CommandError, Ctx, Json};
+use long::ipc::{handle, handle_with_label};
+use long::windows::validate_window_config;
+use long::{App, AsyncCtx, CommandError, Ctx, Json, WindowConfig};
 use lng_sys::LNG_F_MAIN_FRAME;
 
 const MAIN: u32 = LNG_F_MAIN_FRAME;
@@ -26,7 +27,7 @@ fn secret_async(_ctx: &AsyncCtx, _args: &Json) -> Result<Json, CommandError> {
 fn emit(ctx: &mut Ctx, _args: &Json) -> Result<Json, CommandError> {
     ctx.emit("tick", &Json::int(1));
     ctx.close_window();
-    Ok(Json::Null)
+    Ok(Json::string(ctx.window_label()))
 }
 
 fn refused(code: &str) -> String {
@@ -70,9 +71,51 @@ pub fn run() -> u32 {
     }
     let (status, body, ctx) = handle(&app, b"long://app", MAIN, b"{\"id\":\"r6\",\"cmd\":\"emit\"}");
     drop(ctx);
-    if status != 200 || body != "{\"id\":\"r6\",\"ok\":true,\"data\":null}" {
+    if status != 200 || body != "{\"id\":\"r6\",\"ok\":true,\"data\":\"main\"}" {
         eprintln!("FAIL emit reply {status} {body}");
         failed += 1;
+    }
+    let (status, body, ctx) = handle_with_label(&app, "secondary", b"long://app", MAIN, b"{\"id\":\"r6b\",\"cmd\":\"emit\"}");
+    drop(ctx);
+    if status != 200 || body != "{\"id\":\"r6b\",\"ok\":true,\"data\":\"secondary\"}" {
+        eprintln!("FAIL label reply {status} {body}");
+        failed += 1;
+    }
+    // WindowConfig validation (RT#13 / RTv2#14)
+    let ok_cfgs = [
+        WindowConfig::new("main"),
+        WindowConfig::new("settings_1-a").path("/secondary.html").size(640, 480),
+        WindowConfig::new("sub").path("a/b.html"),
+    ];
+    for cfg in ok_cfgs.iter() {
+        if validate_window_config(cfg).is_err() {
+            eprintln!("FAIL expected valid WindowConfig");
+            failed += 1;
+        }
+    }
+    let long_label = "a".repeat(65);
+    let bad_cfgs = [
+        WindowConfig::new(""),
+        WindowConfig::new(&long_label),
+        WindowConfig::new("bad label!"),
+        WindowConfig::new("main").size(0, 600),
+        WindowConfig::new("main").size(32768, 600),
+        WindowConfig::new("main").path("../etc/passwd"),
+        WindowConfig::new("main").path("%2e%2e/etc/passwd"),
+        WindowConfig::new("main").path("%252e%252e/etc/passwd"),
+        WindowConfig::new("main").path("@fs/etc/passwd"),
+        WindowConfig::new("main").path("%40fs/etc/passwd"),
+        WindowConfig::new("main").path("%2540fs/etc/passwd"),
+        WindowConfig::new("main").path("index.html%3fraw"),
+        WindowConfig::new("main").path("index.html%23frag"),
+        WindowConfig::new("main").path("//evil.com/x"),
+        WindowConfig::new("main").path("https://evil.com/x"),
+    ];
+    for cfg in bad_cfgs.iter() {
+        if validate_window_config(cfg).is_ok() {
+            eprintln!("FAIL expected rejected WindowConfig");
+            failed += 1;
+        }
     }
 
     // A dev build allows exactly its dev server's origin, on top of long://app.
@@ -89,6 +132,6 @@ pub fn run() -> u32 {
             failed += 1;
         }
     }
-    println!("ipc: {} cases", cases.len() + 1 + dev_cases.len());
+    println!("ipc: {} cases", cases.len() + 2 + ok_cfgs.len() + bad_cfgs.len() + dev_cases.len());
     failed
 }

@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 
 pub const LNG_ABI_MAJOR: u32 = 0;
-pub const LNG_ABI_MINOR: u32 = 1;
+pub const LNG_ABI_MINOR: u32 = 2;
 
 pub const LNG_OK: i32 = 0;
 pub const LNG_E_INVALID: i32 = -1;
@@ -24,6 +24,7 @@ pub const LNG_EV_WEBVIEW_DESTROYED: u32 = 5;
 pub const LNG_EV_IPC_MESSAGE: u32 = 6;
 pub const LNG_EV_NAVIGATION_REQUEST: u32 = 7;
 pub const LNG_EV_SCHEME_REQUEST: u32 = 8;
+pub const LNG_EV_WEBVIEW_COMMITTED: u32 = 9;
 
 pub const LNG_F_MAIN_FRAME: u32 = 1;
 

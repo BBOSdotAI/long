@@ -109,5 +109,6 @@ void harness_final_checks(void) {
     CHECK(harness.frame_reports >= 1 && !harness.frame_had_bridge); /* the second page loads the frames again */
     CHECK(harness.cross_origin_requests >= 1 && !harness.cross_had_bridge);
     CHECK(harness.held_reply_gone && harness.stale_post_gone && harness.second_page);
+    CHECK(harness.committed_events >= 2);
     CHECK(harness.main_frame_flags > ROUNDTRIPS);
 }

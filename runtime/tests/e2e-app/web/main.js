@@ -109,6 +109,23 @@ async function run() {
   await new Promise((resolve) => setTimeout(resolve, 300));
   expect('navigation blocked', location.href.startsWith('long://app/'), location.href);
 
+  // Multi-window: open listener-only secondary, emit_to before secondary invokes, pong back & close secondary.
+  let pongPayload = null;
+  const stopPong = long.listen((rawMsg) => {
+    const parsed = JSON.parse(rawMsg);
+    if (parsed.event === 'pong') pongPayload = parsed.payload;
+  });
+  const openedFrom = await long.invoke('win.open');
+  for (let i = 0; i < 40 && !pongPayload; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await long.invoke('win.ping', { token: 'mw42' });
+  }
+  stopPong();
+  const mainAlive = await long.invoke('greet', { name: 'main' });
+  expect('multi-window emit_to & close secondary',
+    openedFrom === 'main' && pongPayload && pongPayload.label === 'secondary' && pongPayload.token === 'mw42' && mainAlive === 'Hello, main!',
+    JSON.stringify({ openedFrom, pongPayload, mainAlive }));
+
   // RTv2#3: launch slow.close, reload mid-flight, verify reloaded page stays open.
   sessionStorage.setItem('e2e_results', JSON.stringify(results));
   long.invoke('slow.close', { ms: 250 }).catch(() => {});

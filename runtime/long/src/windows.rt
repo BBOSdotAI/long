@@ -1,0 +1,165 @@
+//! Labeled multi-window configuration, live registry, actions, and clean shutdown (RTv2#10, #14).
+
+use crate::app::App;
+use crate::assets::validate_relative_path;
+use crate::events::{close_window, quit};
+use crate::sys::{check, report};
+use lng_sys::*;
+
+#[derive(Drop)]
+pub struct WindowConfig {
+    pub(crate) label: String,
+    pub(crate) title: String,
+    pub(crate) path: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) resizable: bool,
+    pub(crate) visible: bool,
+    pub(crate) devtools: Option<bool>,
+}
+
+impl WindowConfig {
+    pub fn new(label: &str) -> WindowConfig {
+        WindowConfig {
+            label: String::from(label), title: String::from("Long"), path: String::new(),
+            width: 800, height: 600, resizable: true, visible: true, devtools: None,
+        }
+    }
+
+    pub fn title(mut self, title: &str) -> WindowConfig { self.title = String::from(title); self }
+    pub fn path(mut self, path: &str) -> WindowConfig { self.path = String::from(path); self }
+    pub fn size(mut self, width: u32, height: u32) -> WindowConfig { self.width = width; self.height = height; self }
+    pub fn resizable(mut self, resizable: bool) -> WindowConfig { self.resizable = resizable; self }
+    pub fn visible(mut self, visible: bool) -> WindowConfig { self.visible = visible; self }
+    pub fn devtools(mut self, enabled: bool) -> WindowConfig { self.devtools = Some(enabled); self }
+}
+
+pub fn valid_label(label: &str) -> bool {
+    !label.is_empty() && label.len() <= 64 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub fn valid_size(width: u32, height: u32) -> bool {
+    width >= 1 && width <= 32767 && height >= 1 && height <= 32767
+}
+
+pub fn validate_window_config(cfg: &WindowConfig) -> Result<String, &'static str> {
+    if !valid_label(&cfg.label) { return Err("invalid window label"); }
+    if !valid_size(cfg.width, cfg.height) { return Err("window dimensions out of range"); }
+    match validate_relative_path(&cfg.path) {
+        Some(clean) => Ok(clean),
+        None => Err("invalid window relative path"),
+    }
+}
+
+#[derive(Drop)]
+pub(crate) struct LiveWindow {
+    pub label: String,
+    pub window: u64,
+    pub webview: u64,
+    pub generation: u64,
+}
+
+#[derive(Drop)]
+pub(crate) enum WindowAction {
+    EmitTo { label: String, message: String },
+    EmitAll { message: String },
+    Open(WindowConfig),
+    CloseLabel(String),
+    SetTitle { label: String, title: String },
+    SetSize { label: String, width: u32, height: u32 },
+    SetVisible { label: String, visible: bool },
+}
+
+fn find_window(app: &App, label: &str) -> Option<u64> {
+    app.windows.iter().find(|w| w.label == label && w.window != 0).map(|w| w.window)
+}
+
+pub(crate) fn spawn_window(app: &mut App, cfg: &WindowConfig) -> bool {
+    if app.quitting { return false; }
+    let clean_path = match validate_window_config(cfg) {
+        Ok(path) => path,
+        Err(reason) => { eprintln!("long: rejected window {:?}: {reason}", cfg.label); return false; }
+    };
+    if app.windows.iter().any(|w| w.label == cfg.label) {
+        eprintln!("long: window label {:?} is already open", cfg.label);
+        return false;
+    }
+    let title = cfg.title.as_bytes();
+    let mut win_flags = 0u32;
+    if cfg.resizable { win_flags |= LNG_WINDOW_RESIZABLE; }
+    if cfg.visible { win_flags |= LNG_WINDOW_VISIBLE; }
+    let window_options = LngWindowOptions {
+        title: title.as_ptr(), title_len: title.len(), width: cfg.width, height: cfg.height,
+        flags: win_flags, reserved: 0,
+    };
+    let mut window: u64 = 0;
+    let rc = unsafe { lng_window_create(&window_options, &mut window) };
+    if rc != LNG_OK { report("lng_window_create", rc); return false; }
+    app.handles.push(window);
+
+    let url = if app.dev_origin.is_empty() {
+        format!("long://app/{clean_path}")
+    } else {
+        format!("{}/{clean_path}", app.dev_origin)
+    };
+    let wv_flags = if cfg.devtools.unwrap_or(app.devtools) { LNG_WEBVIEW_DEVTOOLS } else { 0 };
+    let url_bytes = url.as_bytes();
+    let wv_options = LngWebviewOptions { url: url_bytes.as_ptr(), url_len: url_bytes.len(), flags: wv_flags, reserved: 0 };
+    let mut webview: u64 = 0;
+    let rc = unsafe { lng_webview_create(window, &wv_options, &mut webview) };
+    if rc != LNG_OK {
+        report("lng_webview_create", rc);
+        close_window(window);
+        return false;
+    }
+    app.handles.push(webview);
+    app.windows.push(LiveWindow { label: cfg.label.clone(), window, webview, generation: 0 });
+    true
+}
+
+/// Drains all live windows before calling `lng_quit` so Rule S4 never leaves stale handles (RTv2#10).
+pub(crate) fn begin_quit(app: &mut App) {
+    app.quitting = true;
+    let live: Vec<u64> = app.windows.iter().map(|w| w.window).filter(|h| *h != 0).collect();
+    for win in live.iter() { close_window(*win); }
+    if app.handles.is_empty() { quit(); }
+}
+
+pub(crate) fn caller_matches(app: &App, webview: u64, generation: u64) -> bool {
+    !app.quitting && app.windows.iter().any(|w| w.webview == webview && w.generation == generation && generation != 0)
+}
+
+pub(crate) fn apply_action(app: &mut App, action: WindowAction) {
+    if app.quitting { return; }
+    match action {
+        WindowAction::EmitTo { label, message } => {
+            if let Some(w) = app.windows.iter().find(|w| w.label == label && w.webview != 0 && w.generation != 0) {
+                check("lng_webview_post_message", lng_webview_post_message(w.webview, w.generation, message.as_bytes()));
+            }
+        }
+        WindowAction::EmitAll { message } => {
+            for w in app.windows.iter() {
+                if w.webview != 0 && w.generation != 0 {
+                    check("lng_webview_post_message", lng_webview_post_message(w.webview, w.generation, message.as_bytes()));
+                }
+            }
+        }
+        WindowAction::Open(cfg) => { if !app.quitting { let _ = spawn_window(app, &cfg); } }
+        WindowAction::CloseLabel(label) => { if let Some(win) = find_window(app, &label) { close_window(win); } }
+        WindowAction::SetTitle { label, title } => {
+            if let Some(win) = find_window(app, &label) {
+                check("lng_window_set_title", lng_window_set_title(win, title.as_bytes()));
+            }
+        }
+        WindowAction::SetSize { label, width, height } => {
+            if let Some(win) = find_window(app, &label) {
+                check("lng_window_set_size", lng_window_set_size(win, width, height));
+            }
+        }
+        WindowAction::SetVisible { label, visible } => {
+            if let Some(win) = find_window(app, &label) {
+                check("lng_window_set_visible", lng_window_set_visible(win, if visible { 1 } else { 0 }));
+            }
+        }
+    }
+}

@@ -79,7 +79,7 @@ The JSON writer escapes `<`, `>`, `&`, U+2028 and U+2029 as well as quotes, back
 
 ## Lifecycle and shutdown
 
-`APP_READY` opens one window and its webview at `long://app/`. `WINDOW_CLOSE_REQUESTED` destroys the window. The runtime keeps handle ids only: it removes each one on `WINDOW_DESTROYED` / `WEBVIEW_DESTROYED`, and calls `lng_quit` when none is left. Then `run` calls `lng_shutdown`, checks that no handle is left, and drops the app state ([RT#6](abi/long-platform.md#shutdown-rules)). `LNG_E_GONE` from a call is not an error: the window, page or request went away first.
+`APP_READY` opens all windows configured via `App::window(WindowConfig::new(label)...)` (or a default `"main"` window at `long://app/`). Each window has a unique label (`[A-Za-z0-9_-]`, 1–64 chars) and a validated relative path (`RT#13` / no `@fs`). `LNG_EV_WEBVIEW_COMMITTED` tracks each window's committed navigation generation so `Ctx` / `AsyncCtx` can `emit_to`, `emit_all`, `open_window`, `close_window_label`, and update window title/size/visibility across windows. `WINDOW_CLOSE_REQUESTED` destroys the window. The runtime keeps handle ids only: it removes each one on `WINDOW_DESTROYED` / `WEBVIEW_DESTROYED`, and calls `lng_quit` when none is left. Then `run` calls `lng_shutdown`, checks that no handle is left, and drops the app state ([RT#6](abi/long-platform.md#shutdown-rules)). `LNG_E_GONE` from a call is not an error: the window, page or request went away first.
 
 ## Panics
 

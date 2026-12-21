@@ -45,7 +45,12 @@ static gboolean on_decide_policy(WebKitWebView *view, WebKitPolicyDecision *deci
 
 static void on_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     (void)view;
-    if (event == WEBKIT_LOAD_COMMITTED) ((LngWebview *)data)->generation++;
+    LngWebview *webview = data;
+    if (event == WEBKIT_LOAD_COMMITTED) {
+        webview->generation++;
+        lng__queue_event(&(LngEvent){.kind = LNG_EV_WEBVIEW_COMMITTED, .handle = webview->handle,
+                                     .generation = webview->generation});
+    }
 }
 
 /* v0 never opens a second WebView; an allowed NEW_WINDOW decision opens nothing. */
@@ -162,7 +167,7 @@ int32_t lng_webview_post_message(uint64_t handle, uint64_t generation, const uin
     int32_t rc;
     LngWebview *webview = live_webview(handle, &rc);
     if (!webview) return rc;
-    if (generation != webview->generation) return lng__fail(LNG_E_GONE, "stale navigation generation");
+    if (generation == 0 || generation != webview->generation) return lng__fail(LNG_E_GONE, "stale navigation generation");
     if (!lng__valid_text(message, message_len)) return lng__fail(LNG_E_INVALID, "message is not UTF-8 text");
     GVariantDict args;
     g_variant_dict_init(&args, NULL);

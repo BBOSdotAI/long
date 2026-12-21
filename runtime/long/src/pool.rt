@@ -1,9 +1,11 @@
 //! Bounded worker thread pool for off-main-thread async commands.
 //! Capped strictly below C's `lng__max_pending` (256) so sync IPC and asset loads never starve.
 
+use crate::app::App;
 use crate::command::{AsyncCommand, AsyncCtx};
-use crate::events::close_window;
+use crate::events::{active_app_ptr, close_window};
 use crate::sys::{header, post_task, try_respond};
+use crate::windows::{WindowAction, apply_action};
 use ipc_protocol::{Json, error_reply, ok_reply};
 use lng_sys::LNG_OK;
 use std::collections::VecDeque;
@@ -50,24 +52,35 @@ struct Completion {
     window: u64,
     origin: String,
     body: String,
+    actions: Vec<WindowAction>,
     close: bool,
 }
 
 extern "C" fn on_complete(user: *mut c_void, cancelled: u32) {
-    let item = unsafe { Box::from_raw(user as *mut Completion) };
+    let Completion { shared, request_id, window, origin, body, actions, close } =
+        *unsafe { Box::from_raw(user as *mut Completion) };
     if cancelled == 0 {
-        let rc = if !item.origin.is_empty() {
-            let headers = [header("Access-Control-Allow-Origin", &item.origin)];
-            try_respond(item.request_id, 200, "application/json", &headers, item.body.as_bytes())
+        let rc = if !origin.is_empty() {
+            let headers = [header("Access-Control-Allow-Origin", &origin)];
+            try_respond(request_id, 200, "application/json", &headers, body.as_bytes())
         } else {
-            try_respond(item.request_id, 200, "application/json", &[], item.body.as_bytes())
+            try_respond(request_id, 200, "application/json", &[], body.as_bytes())
         };
-        // RT#5 / RTv2#3: abort post-reply close if the page reloaded before completion (`LNG_E_GONE`).
-        if rc == LNG_OK && item.close && item.window != 0 {
-            close_window(item.window);
+        // RT#5 / RTv2#3: abort post-reply actions & close if reload caused `LNG_E_GONE`.
+        if rc == LNG_OK {
+            let ptr = active_app_ptr();
+            if ptr != 0 {
+                let app = unsafe { &mut *(ptr as *mut App) };
+                for action in actions {
+                    apply_action(app, action);
+                }
+            }
+            if close && window != 0 {
+                close_window(window);
+            }
         }
     }
-    release_slot(&item.shared);
+    release_slot(&shared);
 }
 
 #[derive(Drop)]
@@ -158,12 +171,14 @@ fn execute_job(job: AsyncJob, shared: SharedPool) {
         Err(error) => error_reply(Some(&job.req_id), &error.code, &error.message),
     };
     let close = job.ctx.should_close();
+    let actions = job.ctx.take_actions();
     let completion = Box::new(Completion {
         shared: Arc::clone(&shared),
         request_id: job.request_id,
         window: job.ctx.window,
         origin: job.origin,
         body,
+        actions,
         close,
     });
     if !post_task(on_complete, completion) {

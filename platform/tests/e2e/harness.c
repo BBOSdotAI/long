@@ -56,6 +56,7 @@ static void on_event(const LngEvent *event, void *user) {
         CHECK(lng_webview_create(harness.window, &(LngWebviewOptions){.url = url, .url_len = sizeof url - 1,
                                                                       .flags = LNG_WEBVIEW_DEVTOOLS},
                                  &harness.webview) == LNG_OK);
+        CHECK(lng_webview_post_message(harness.webview, 0, (const uint8_t *)"x", 1) == LNG_E_GONE);
         gboolean devtools = webkit_settings_get_enable_developer_extras(
             webkit_web_view_get_settings(lng__test_view(harness.webview)));
 #ifdef LNG_RELEASE
@@ -81,6 +82,10 @@ static void on_event(const LngEvent *event, void *user) {
         break;
     case LNG_EV_IPC_MESSAGE:
         harness_on_ipc(event);
+        break;
+    case LNG_EV_WEBVIEW_COMMITTED:
+        CHECK(event->handle == harness.webview && event->generation >= 1);
+        harness.committed_events++;
         break;
     case LNG_EV_WINDOW_DESTROYED:
         CHECK(lng_quit() == LNG_OK);

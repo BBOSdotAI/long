@@ -2,7 +2,7 @@
 //! cases and reports with `test.done`. Supports `--crash` (main thread) and `--crash-async` (worker).
 //! Exit: 0 ok, 1 runtime failure, 2 the page never reported, 3 a check failed.
 
-use long::{App, AsyncCtx, CommandError, Ctx, Json};
+use long::{App, AsyncCtx, CommandError, Ctx, Json, WindowConfig};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
@@ -67,6 +67,28 @@ fn slow_close(ctx: &AsyncCtx, args: &Json) -> Result<Json, CommandError> {
     Ok(Json::Null)
 }
 
+fn win_open(ctx: &mut Ctx, _args: &Json) -> Result<Json, CommandError> {
+    ctx.open_window(WindowConfig::new("secondary").title("Secondary").path("secondary.html").size(420, 300));
+    Ok(Json::string(ctx.window_label()))
+}
+
+fn win_ping(ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
+    let mut payload = BTreeMap::new();
+    payload.insert(String::from("from"), Json::string(ctx.window_label()));
+    payload.insert(String::from("token"), Json::string(text(args, "token").unwrap_or("")));
+    ctx.emit_to("secondary", "ping", &Json::Object(payload));
+    Ok(Json::Null)
+}
+
+fn win_pong(ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
+    let mut payload = BTreeMap::new();
+    payload.insert(String::from("label"), Json::string(ctx.window_label()));
+    payload.insert(String::from("token"), Json::string(text(args, "token").unwrap_or("")));
+    ctx.emit_to("main", "pong", &Json::Object(payload));
+    ctx.close_window();
+    Ok(Json::Null)
+}
+
 fn secret(_ctx: &mut Ctx, _args: &Json) -> Result<Json, CommandError> {
     eprintln!("e2e: FAIL secret ran although it is not allowed");
     FAILED.fetch_add(1, Ordering::SeqCst);
@@ -124,6 +146,9 @@ fn main() -> u8 {
         .command("secret", secret)
         .command_async("slow.echo", slow_echo).allow("slow.echo")
         .command_async("slow.close", slow_close).allow("slow.close")
+        .command("win.open", win_open).allow("win.open")
+        .command("win.ping", win_ping).allow("win.ping")
+        .command("win.pong", win_pong).allow("win.pong")
         .command("test.mode", mode).allow("test.mode")
         .command("test.panic", crash).allow("test.panic")
         .command_async("test.panic.async", crash_async).allow("test.panic.async")
