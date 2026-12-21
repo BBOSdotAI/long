@@ -9,8 +9,8 @@ done
 echo '#include "lng_platform.h"' | c++ -std=c++17 -Wall -Wextra -Werror -Iplatform/include -fsyntax-only -x c++ -
 echo "header ok: c11, c17, c++17"
 
-# shortcut: lng_sys imports every lng_* function, which long-platform (Phase 3) defines. Until then
-# the image leaves them unresolved; the test calls none. Drop LDFLAGS once Phase 3 links the library.
-DEPS=platform/lng-sys LDFLAGS=-Wl,--unresolved-symbols=ignore-in-object-files \
-  bash spike/build.sh platform/tests/abi-layout
+# lng_sys imports every lng_* function, so the image links the real long-platform library.
+make -s -C platform
+DEPS=platform/lng-sys LDFLAGS="$HOME/long-build/platform/liblng-platform.a" \
+  bash spike/build.sh platform/tests/abi-layout gtk+-3.0 webkit2gtk-4.1 libsoup-3.0 javascriptcoregtk-4.1
 "${OUT_ROOT:-$HOME/long-spike}/abi_layout/abi_layout"

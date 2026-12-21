@@ -62,8 +62,8 @@ Every function that returns `int32_t` returns `LNG_OK` or an `LNG_E_*` code. Onc
 | `WINDOW_RESIZED` | window | 0 | `width`, `height` | |
 | `WINDOW_DESTROYED` | window | 0 | | drop its state; the handle is dead |
 | `WEBVIEW_DESTROYED` | webview | 0 | | drop its state; its pending requests are already cancelled |
-| `IPC_MESSAGE` | webview | request | `origin`, `uri` (frame), `generation`, `flags`, `data` (body) | check the origin and the main-frame flag, then answer with `lng_scheme_respond` |
-| `NAVIGATION_REQUEST` | webview | decision | `uri` (target), `action`, `flags`, `generation` | call `lng_navigation_decide`. New-window requests are denied unless Rattle allows them. |
+| `IPC_MESSAGE` | webview | request | `origin`, `uri` (frame), `generation`, `flags`, `data` (body) | check the origin first (the boundary), then the main-frame flag, then answer with `lng_scheme_respond` |
+| `NAVIGATION_REQUEST` | webview | decision | `uri` (target), `action`, `flags`, `generation` | call `lng_navigation_decide`. Subframe loads arrive here too. New-window requests are denied unless Rattle allows them, and v0 opens no second WebView even when allowed. |
 | `SCHEME_REQUEST` | webview | request | `uri`, `method`, `data`, `generation` | answer with `lng_scheme_respond` (assets for `long://app/...`) |
 
 Ids are `uint64_t`, start at 1 and are never reused within a process. Handles pack a slot index and a generation, so a dead handle never matches a new window.
@@ -107,6 +107,23 @@ The envelope is transport only:
 - Rattle never trusts an origin, a frame or a generation found inside `args`.
 
 Native -> JS: `lng_webview_post_message` hands the string to the bridge's receive function. Events that the page started go back as fetch responses, so they stay bound to their request.
+
+## Linux implementation (`platform/linux`)
+
+- **Dependencies:** GTK 3, WebKitGTK 4.1 >= 2.40 (checked by `lng_init`, which otherwise returns `LNG_E_PLATFORM`), and libsoup 3. On Ubuntu 24.04: `libgtk-3-dev libwebkit2gtk-4.1-dev`. Headless tests need `xvfb` and `dbus-x11` (WebKit's processes need a session bus).
+- **Build and test:**
+  - `make -C platform` builds `~/long-build/platform/liblng-platform.a`.
+  - `make -C platform check` runs the unit, loop and e2e tests. Add `ASAN=1` for ASan + UBSan + LSan with [`tests/lsan.supp`](../../platform/tests/lsan.supp), or `RELEASE=1` for a release build.
+  - `platform/tests/abi-layout/run.sh` links the Rattle layout test against the library.
+- **Main-frame flag:**
+  - IPC: the flag is set when the request's `Referer` (the bridge sends the full URL) equals the page URL. JS can only blank the referrer or name another same-origin URL, so the flag is advisory. The `Origin` header is the security boundary.
+  - Navigation: WebKitGTK does not expose the frame of a navigation, so `NAVIGATION_REQUEST` never sets `LNG_F_MAIN_FRAME` on Linux.
+- **Measured** (e2e harness, Ubuntu 24.04, WebKitGTK 2.52.6, xvfb):
+  - 10,000 IPC roundtrips with no ASan, UBSan or LSan finding.
+  - Neither a same-origin nor a cross-origin subframe gets the bridge. Raw IPC from the cross-origin frame carries `Origin: long://other`.
+  - A reply to a request from before a reload returns `LNG_E_GONE`.
+  - Over-limit bodies get 413.
+  - No handles or requests are left after `lng_shutdown`.
 
 ## Out of scope for v0
 

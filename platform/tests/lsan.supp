@@ -1,0 +1,7 @@
+# LeakSanitizer suppressions: one-time, process-lifetime allocations in third-party code.
+# Never suppress libgtk/libglib/libgobject/libwebkit2gtk by module: our callbacks run under
+# their frames (gtk_main, the scheme handler), so that would hide long-platform's own leaks.
+# fontconfig never calls back into us, so its frames only appear on its own allocations.
+leak:libfontconfig.so
+# JavaScriptCore interns strings when WebKit creates the global object of the bridge's world.
+leak:JSC::JSGlobalObject::init

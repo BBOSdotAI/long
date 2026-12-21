@@ -47,7 +47,7 @@ cflags=(); libs=()
 if (( $# )); then read -ra cflags <<<"$(pkg-config --cflags "$@")"; read -ra libs <<<"$(pkg-config --libs "$@")"; fi
 shopt -s nullglob; shims=("$src"/*.c); shopt -u nullglob
 read -ra ldflags <<<"${LDFLAGS:-}"
-cc -O1 -g "${cflags[@]}" "$out/imports.o" "${shims[@]}" "${libs[@]}" "${ldflags[@]}" -lpthread -o "$out/image"
+cc -O1 -g "${cflags[@]}" "$out/imports.o" "${shims[@]}" "${ldflags[@]}" "${libs[@]}" -lpthread -o "$out/image"
 
 stack=(); [[ -n ${FOREIGN_STACK:-} ]] && stack=(--foreign-stack "$FOREIGN_STACK")
 rattle "$name" link --unproved --output "$out/$name" --image "$out/image" "${stack[@]}" "${objects[@]}"
