@@ -80,7 +80,7 @@ CI (`.github/workflows/ci.yml`) runs the entire matrix plus a live `dpkg -i` ver
 - **Pinned toolchain.** Rattle is pinned to one upstream commit and checked by SHA-256 ([toolchain](docs/toolchain.md)). It is an experimental language, and upstream is not maintained for Long.
 - **Linux x86-64 only.** Windows (WebView2) and macOS (WKWebView) remain deferred pending Rattle fork PE/Mach-O maturity.
 - **A panic is a crash.** A panic in Rattle code (main thread or async worker) ends the process (`SIGILL`) after one diagnostic line. Commands should return `Err`.
-- **Releases.** `@long-apps/api` and `@long-apps/cli` share one version and are published by the `publish` workflow (`.github/workflows/publish.yml`), which needs the `NPM_TOKEN` secret.
+- **Releases.** `@long-apps/api` and `@long-apps/cli` share one version and are published by the `publish` workflow (`.github/workflows/publish.yml`), which authenticates with npm trusted publishing (no token).
 
 ## License
 

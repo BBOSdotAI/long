@@ -5,7 +5,7 @@ on:
 
 permissions:
   contents: read
-  id-token: write # npm provenance
+  id-token: write # npm trusted publishing (OIDC), no token secret
 
 jobs:
   npm:
@@ -24,11 +24,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       # The api goes first: apps created by the cli depend on it.
-      - run: npm publish --provenance
+      - run: npm publish
         working-directory: packages/api
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - run: npm publish --provenance
+      - run: npm publish
         working-directory: packages/cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
