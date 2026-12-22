@@ -1,54 +1,72 @@
 #!/usr/bin/env node
-// long: create, run and build Long apps on Linux (WSL included). An app directory holds a Vite
-// frontend (package.json, index.html, src/) and the Rattle backend in src-rattle/src/main.rt.
-//   long init DIR                     copy the React template
-//   long dev [--port N] [--self-test] Vite dev server + a dev build that loads it (RT#10)
-//   long build [--target release|test] vite build, embed, Rattle build -> build/NAME
+// long: create, run, build and package Long apps on Linux (WSL included).
+//   long setup [--from URL_OR_PATH]
+//   long init DIR
+//   long dev [--port N] [--self-test]
+//   long build [--target release|test]
+//   long package [--format deb|appimage|all]
 import { spawn, spawnSync, type ChildProcess, type SpawnSyncOptions } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { get as httpGet } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { CliError, deriveNames, loadConfig } from './config.ts';
+import { packAppImage } from './pack-appimage.ts';
+import { packDeb } from './pack-deb.ts';
+import { setupToolchain } from './setup.ts';
 
-// shortcut: the CLI drives the Long checkout it lives in (runtime/, platform/, examples/react);
-// publishing @long-apps/cli needs those packaged with it.
-const LONG_ROOT = resolve(import.meta.dirname, '../../..');
-const OUT_ROOT = join(homedir(), 'long-build', 'apps');
-const RESERVED = new Set(['long', 'bundle', 'permissions', 'ipc_protocol', 'lng_sys', 'core', 'std', 'alloc', 'os', 'access', 'heap', 'global']);
+interface SdkInfo { root: string; monorepo: boolean }
 
-class CliError extends Error {}
+function resolveSdk(): SdkInfo {
+  if (process.env.LONG_SDK_DIR) {
+    const root = resolve(process.env.LONG_SDK_DIR);
+    if (!existsSync(join(root, 'runtime/build-app.sh'))) throw new CliError(`LONG_SDK_DIR invalid: ${root}`);
+    return { root, monorepo: false };
+  }
+  const repo = resolve(import.meta.dirname, '../../..');
+  if (existsSync(join(repo, 'pnpm-workspace.yaml')) && existsSync(join(repo, 'runtime/build-app.sh'))) {
+    return { root: repo, monorepo: true };
+  }
+  const vendor = resolve(import.meta.dirname, '../vendor');
+  if (existsSync(join(vendor, 'runtime/build-app.sh'))) return { root: vendor, monorepo: false };
+  throw new CliError('Long SDK files not found; set LONG_SDK_DIR or reinstall @long-apps/cli');
+}
+
+function outRoot(): string {
+  return process.env.OUT_ROOT ? resolve(process.env.OUT_ROOT) : join(homedir(), 'long-build', 'apps');
+}
 
 function run(command: string, args: string[], options: SpawnSyncOptions = {}): void {
   const result = spawnSync(command, args, { stdio: 'inherit', ...options });
   if (result.status !== 0) throw new CliError(`${command} ${args.join(' ')} failed (${result.status ?? result.signal})`);
 }
 
-/** The Rattle crate and binary name: package.json `name`, without scope, as an identifier. */
-function appName(dir: string): string {
-  const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: string };
-  const name = (pkg.name ?? basename(dir)).replace(/^@[^/]+\//, '').replace(/[^A-Za-z0-9]/g, '_').toLowerCase();
-  if (!/^[a-z_][a-z0-9_]*$/.test(name) || RESERVED.has(name)) throw new CliError(`unusable app name: ${name}`);
-  return name;
+function viteCommand(dir: string, args: string[]): [string, string[]] {
+  const local = join(dir, 'node_modules', '.bin', 'vite');
+  return existsSync(local) ? [local, args] : ['pnpm', ['exec', 'vite', ...args]];
 }
 
-function rattleBuild(dir: string, name: string, flags: string[]): string {
-  run('bash', [join(LONG_ROOT, 'runtime/build-app.sh'), join(dir, 'src-rattle'), name, ...flags], {
-    env: { ...process.env, OUT_ROOT },
+function rattleBuild(sdk: SdkInfo, dir: string, name: string, flags: string[]): string {
+  const out = outRoot();
+  run('bash', [join(sdk.root, 'runtime/build-app.sh'), join(dir, 'src-rattle'), name, ...flags], {
+    env: { ...process.env, OUT_ROOT: out },
   });
-  return join(OUT_ROOT, name, name);
+  return join(out, name, name);
 }
 
-function build(dir: string, target: string): void {
+function build(sdk: SdkInfo, dir: string, target: string): string {
   if (target !== 'release' && target !== 'test') throw new CliError(`unknown target: ${target}`);
-  const name = appName(dir);
-  run('pnpm', ['exec', 'vite', 'build', '--mode', target === 'test' ? 'test' : 'production'], { cwd: dir });
-  const binary = rattleBuild(dir, name, ['--web', join(dir, 'dist'), ...(target === 'test' ? ['--test'] : [])]);
+  const cfg = loadConfig(dir, false);
+  const [cmd, args] = viteCommand(dir, ['build', '--outDir', cfg.distDir, '--mode', target === 'test' ? 'test' : 'production']);
+  run(cmd, args, { cwd: dir });
+  const binary = rattleBuild(sdk, dir, cfg.binName, ['--web', join(dir, cfg.distDir), ...(target === 'test' ? ['--test'] : [])]);
   mkdirSync(join(dir, 'build'), { recursive: true });
-  const output = join(dir, 'build', name);
+  const output = join(dir, 'build', cfg.binName);
   copyFileSync(binary, output);
   chmodSync(output, 0o755);
   console.log(`long: built ${output} (${target})`);
+  return output;
 }
 
 function probeLocal(port: number): Promise<string | null> {
@@ -77,16 +95,18 @@ async function waitFor(port: number, vite: ChildProcess, timeoutMs: number): Pro
   throw new CliError(`no dev server at http://localhost:${port}/: ${last}`);
 }
 
-async function dev(dir: string, port: number, selfTest: boolean): Promise<number> {
+async function dev(sdk: SdkInfo, dir: string, portArg: string | undefined, selfTest: boolean): Promise<number> {
+  const cfg = loadConfig(dir, false);
+  const port = portArg !== undefined ? Number(portArg) : cfg.devPort;
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new CliError(`invalid --port: ${portArg}`);
   const url = `http://localhost:${port}/`;
+  const [cmd, args] = viteCommand(dir, [
+    '--host', '127.0.0.1', '--port', String(port), '--strictPort', ...(selfTest ? ['--mode', 'test'] : []),
+  ]);
   // Bind IPv4 loopback deterministically (avoids Docker localhost ::1/127.0.0.1 mismatch); keep stdin open.
-  const vite = spawn(
-    'pnpm',
-    ['exec', 'vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort', ...(selfTest ? ['--mode', 'test'] : [])],
-    { cwd: dir, stdio: ['pipe', 'inherit', 'inherit'], detached: true },
-  );
+  const vite = spawn(cmd, args, { cwd: dir, stdio: ['pipe', 'inherit', 'inherit'], detached: true });
   try {
-    const binary = rattleBuild(dir, appName(dir), ['--dev', url, ...(selfTest ? ['--test'] : [])]);
+    const binary = rattleBuild(sdk, dir, cfg.binName, ['--dev', url, ...(selfTest ? ['--test'] : [])]);
     await waitFor(port, vite, 30_000);
     const app = spawnSync(binary, [], { stdio: 'inherit' });
     return app.status ?? 1;
@@ -98,20 +118,49 @@ async function dev(dir: string, port: number, selfTest: boolean): Promise<number
   }
 }
 
-function init(target: string): void {
+function init(sdk: SdkInfo, target: string): void {
   const dir = resolve(target);
   if (existsSync(dir)) throw new CliError(`${dir} already exists`);
+  const appBase = basename(dir);
+  const { debPackage } = deriveNames(appBase);
+  const identifier = `com.example.${debPackage}`;
+  if (!/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/.test(identifier)) throw new CliError(`unusable app identifier: ${identifier}`);
   const skip = /[/\\](node_modules|dist|build)([/\\]|$)/;
-  cpSync(join(LONG_ROOT, 'examples/react'), dir, { recursive: true, filter: (source) => !skip.test(source) });
+  cpSync(join(sdk.root, 'examples/react'), dir, { recursive: true, filter: (source) => !skip.test(source) });
   const pkgPath = join(dir, 'package.json');
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
-  pkg.name = basename(dir);
-  // shortcut: @long-apps/* are not on npm yet, so a new app links this checkout's packages.
-  pkg.dependencies['@long-apps/api'] = `link:${join(LONG_ROOT, 'packages/api')}`;
-  pkg.devDependencies['@long-apps/cli'] = `link:${join(LONG_ROOT, 'packages/cli')}`;
+  pkg.name = appBase;
+  if (sdk.monorepo) {
+    pkg.dependencies['@long-apps/api'] = `link:${join(sdk.root, 'packages/api')}`;
+    pkg.devDependencies['@long-apps/cli'] = `link:${join(sdk.root, 'packages/cli')}`;
+  } else {
+    const apiTarball = join(sdk.root, 'long-apps-api.tgz');
+    if (!existsSync(apiTarball)) throw new CliError(`missing vendored API tarball: ${apiTarball}`);
+    mkdirSync(join(dir, 'vendor'), { recursive: true });
+    copyFileSync(apiTarball, join(dir, 'vendor/long-apps-api.tgz'));
+    pkg.dependencies['@long-apps/api'] = 'file:./vendor/long-apps-api.tgz';
+    delete pkg.devDependencies?.['@long-apps/cli'];
+  }
   writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
-  appName(dir);
-  console.log(`long: created ${dir}\n  cd ${target} && pnpm install && pnpm long dev`);
+  const cfgPath = join(dir, 'long.config.json');
+  const cfgJson = JSON.parse(readFileSync(cfgPath, 'utf8'));
+  cfgJson.identifier = identifier;
+  cfgJson.productName = appBase;
+  writeFileSync(cfgPath, `${JSON.stringify(cfgJson, null, 2)}\n`);
+  loadConfig(dir, true);
+  console.log(`long: created ${dir}\n  cd ${target} && pnpm install && long dev`);
+}
+
+async function packageApp(sdk: SdkInfo, dir: string, formatArg: string | undefined): Promise<void> {
+  const cfg = loadConfig(dir, true);
+  const formats: ('deb' | 'appimage')[] =
+    formatArg === undefined ? cfg.formats
+    : formatArg === 'all' ? ['deb', 'appimage']
+    : formatArg === 'deb' || formatArg === 'appimage' ? [formatArg]
+    : (() => { throw new CliError(`unknown format: ${formatArg} (expected deb, appimage, or all)`); })();
+  const binary = build(sdk, dir, 'release');
+  if (formats.includes('deb')) packDeb(dir, binary, cfg);
+  if (formats.includes('appimage')) await packAppImage(dir, binary, cfg);
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -119,17 +168,22 @@ async function main(argv: string[]): Promise<number> {
     args: argv,
     allowPositionals: true,
     options: {
-      port: { type: 'string', default: '5173' },
+      port: { type: 'string' },
       'self-test': { type: 'boolean', default: false },
       target: { type: 'string', default: 'release' },
+      format: { type: 'string' },
+      from: { type: 'string' },
     },
   });
   const [command, ...rest] = positionals;
   const dir = process.cwd();
-  if (command === 'init' && rest.length === 1) init(rest[0]);
-  else if (command === 'build' && rest.length === 0) build(dir, values.target);
-  else if (command === 'dev' && rest.length === 0) return dev(dir, Number(values.port), values['self-test']);
-  else throw new CliError('usage: long init DIR | long dev [--port N] [--self-test] | long build [--target release|test]');
+  if (command === 'setup' && rest.length === 0) { await setupToolchain({ from: values.from }); return 0; }
+  const sdk = resolveSdk();
+  if (command === 'init' && rest.length === 1) init(sdk, rest[0]);
+  else if (command === 'build' && rest.length === 0) build(sdk, dir, values.target);
+  else if (command === 'dev' && rest.length === 0) return dev(sdk, dir, values.port, values['self-test']);
+  else if (command === 'package' && rest.length === 0) await packageApp(sdk, dir, values.format);
+  else throw new CliError('usage: long setup [--from URL] | init DIR | dev [--port N] | build [--target release|test] | package [--format deb|appimage|all]');
   return 0;
 }
 

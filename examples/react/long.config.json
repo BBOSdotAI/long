@@ -1,0 +1,16 @@
+{
+  "identifier": "ai.bbos.long.greet-react",
+  "productName": "Greet",
+  "version": "0.1.0",
+  "maintainer": "Long Maintainers <noreply@bbos.ai>",
+  "icon": "assets/icon.png",
+  "build": {
+    "devPort": 5173,
+    "distDir": "dist"
+  },
+  "bundle": {
+    "formats": ["deb", "appimage"],
+    "categories": ["Utility"],
+    "description": "Long React example application"
+  }
+}

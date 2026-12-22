@@ -167,6 +167,10 @@ int32_t lng_dialog_message(uint64_t parent_window, const LngMessageDialogOptions
 int32_t lng_tray_set(const LngTrayOptions *options, const LngMenuItem *menu, size_t menu_count);
 int32_t lng_tray_clear(void);
 
+size_t lng_bundle_asset_count(void);
+const uint8_t *lng_bundle_asset_ptr(size_t index);
+size_t lng_bundle_asset_len(size_t index);
+
 #ifdef __cplusplus
 }
 #endif

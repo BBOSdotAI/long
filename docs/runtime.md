@@ -29,14 +29,14 @@ fn main() -> u8 {
 - `command` registers a handler. `allow` lets pages call it. A registered command that is not allowed answers `permission_denied`.
 - There are no macros: every command is registered by hand in `main`.
 - Handlers registered with `command` are sync and run on the main thread. `Ctx::emit(event, payload)` sends `{"event","payload"}` to the calling page's `window.__long.listen` callbacks, and `Ctx::close_window()` closes the window. Both take effect after the reply.
-- Handlers registered with `command_async` run on a bounded worker thread pool (`App::workers(n)`, default `4`, max `32`). Total in-flight async jobs are capped at `64` (below C's `max_pending = 256`) so bursts return `200` `{"ok":false,"error":{"code":"busy",...}}` without starving sync IPC or `long://app/` assets. `AsyncCtx::emit` delivers immediately via `lng_post_to_main`; `AsyncCtx::close_window` executes after the reply only if `lng_scheme_respond` succeeds (`LNG_OK`, aborting on stale-reload `LNG_E_GONE`).
+- Handlers registered with `command_async` run on a bounded worker thread pool (`App::workers(n)`, default `4`, max `32`). Total in-flight async jobs are capped at `64` (below C's `max_pending = 256`) so bursts return `200` `{"ok":false,"error":{"code":"busy",...}}` without starving sync IPC or `long://app/` assets. `AsyncCtx::emit` delivers immediately via `lng_post_to_main` (and `emit_to`/`emit_all` deliver mid-flight only while the caller's webview generation still matches); `AsyncCtx::close_window` and queued window actions (`open_window`, `close_window_label`, `set_window_*`) execute after the reply only if `lng_scheme_respond` succeeds (`LNG_OK`, aborting on stale-reload `LNG_E_GONE`).
 - **Native dialogs, menus & system tray (ABI v0.2):**
   - File/folder/save dialogs (`AsyncCtx::{pick_file, pick_files, pick_folder, save_file}` with `FileDialog`) stay strictly Rattle-only so raw host paths never cross into untrusted JS (`RT#9` / `RTv2#4`). `AsyncCtx::message_box` opens a non-blocking native alert/confirm dialog.
   - Opt-in `App::with_message_dialogs()` registers path-free `long.dialog.message` (`-> null`) and `long.dialog.confirm` (`-> bool`) async commands, which still obey deny-by-default `.allow(...)` rules and pair with `messageDialog` / `confirmDialog` in `@long-apps/api`.
   - `App::menu(Menu, on_click)` attaches a native window menubar above the WebView; `App::tray(TrayConfig, on_event)` exports a Linux D-Bus `StatusNotifierItem` + `com.canonical.dbusmenu` tray icon, auto-disabling `App::keep_alive_in_tray(true)` if no `StatusNotifierWatcher` owns the session bus. Menu and tray callbacks receive `MenuTrayCtx` (`quit_app`, `open_window`, `close_window_label`, `set_window_visible`, `emit_to`, `emit_all`).
 - `run()` returns the exit status: 0, or 1 if long-platform failed or a handle outlived shutdown.
 
-`bundle` is generated per build target by `runtime/gen-bundle.sh` (Rattle has no `include_bytes!` and no build scripts). `bundle::apply` sets what differs between targets:
+`bundle` is generated per build target by `runtime/gen-bundle.sh` (Rattle has no `include_bytes!` and no build scripts). Release and test assets are embedded in read-only memory via relative `.incbin` directives in `bundle_assets.S` (with `.section .note.GNU-stack,"",@progbits` and `-Wl,-z,noexecstack` so binaries keep a non-executable `GNU_STACK RW`, measured at `92.5 MB` peak RSS for a 16 MiB bundle), exposed through strong C symbols in `bundle_assets.c` (`lng_bundle_asset_{count,ptr,len}`, with weak empty fallbacks in `platform/common/bundle-stub.c` for non-bundled targets like `long-test`) and registered via `App::bundle_assets(NAMES)`. `long.config.json` stores build and packaging metadata only; origins, CSP, and command permissions always remain compiled in Rattle `main.rt`. `bundle::apply` sets what differs between targets:
 
 | Target | Assets | Adds | long-platform |
 |---|---|---|---|
@@ -53,7 +53,7 @@ runtime/build-app.sh examples/greet/src-rattle greet --web examples/greet/web
 ~/long-build/apps/greet/greet
 ```
 
-`build-app.sh APP_DIR NAME [--web DIR] [--test] [--dev URL]` builds long-platform, the bundle crate, the runtime crates and the app with `spike/build.sh`, using a 1 MiB foreign stack. Symlinks in the web directory are skipped.
+`build-app.sh APP_DIR NAME [--web DIR] [--test] [--dev URL]` builds content-hashed long-platform (`~/long-build/platform-<hash>{-release}`), a per-target `bundle` crate (`$OUT_ROOT/<name>-<mode>`), the runtime crates and the app with `spike/build.sh`, using a 1 MiB foreign stack. Symlinks in the web directory are skipped.
 
 ## IPC
 
@@ -66,6 +66,7 @@ A request is `fetch("long://ipc/", POST)` with the envelope `{"id","cmd","args"}
 | envelope: JSON, depth <= 64, `id` 1-64 of `[A-Za-z0-9_-]`, `cmd` 1-128 of `[A-Za-z0-9_.:-]`, no other field | `bad_request` | 400 |
 | command is registered | `unknown_command` | 200 |
 | command is allowed | `permission_denied` | 200 |
+| async pool has 64 jobs in flight | `busy` | 200 |
 | handler returns `Err(CommandError)` | its `code` | 200 |
 
 Every body is JSON: `{"id","ok":true,"data"}` or `{"id","ok":false,"error":{"code","message"}}`, with `id` null for 403 and 400. Bodies over the limit (1 MiB by default) get 413 from C and never reach Rattle. 403 and 400 refusals are logged to stderr.
@@ -83,7 +84,7 @@ The JSON writer escapes `<`, `>`, `&`, U+2028 and U+2029 as well as quotes, back
 
 ## Lifecycle and shutdown
 
-`APP_READY` opens all windows configured via `App::window(WindowConfig::new(label)...)` (or a default `"main"` window at `long://app/`). Each window has a unique label (`[A-Za-z0-9_-]`, 1–64 chars) and a validated relative path (`RT#13` / no `@fs`). `LNG_EV_WEBVIEW_COMMITTED` tracks each window's committed navigation generation so `Ctx` / `AsyncCtx` can `emit_to`, `emit_all`, `open_window`, `close_window_label`, and update window title/size/visibility across windows. `WINDOW_CLOSE_REQUESTED` destroys the window. The runtime keeps handle ids only: it removes each one on `WINDOW_DESTROYED` / `WEBVIEW_DESTROYED`, and calls `lng_quit` when none is left. Then `run` calls `lng_shutdown`, checks that no handle is left, and drops the app state ([RT#6](abi/long-platform.md#shutdown-rules)). `LNG_E_GONE` from a call is not an error: the window, page or request went away first.
+`APP_READY` initializes the system tray (if configured) and opens all windows configured via `App::window(WindowConfig::new(label)...)` (or a default `"main"` window at `long://app/`). Each window has a unique label (`[A-Za-z0-9_-]`, 1–64 chars) and a validated relative path (`RT#13` / no `@fs`). `LNG_EV_WEBVIEW_COMMITTED` tracks each window's committed navigation generation so `Ctx` / `AsyncCtx` can inspect `window_label()` and call `emit_to`, `emit_all`, `open_window`, `close_window_label`, `set_window_title`, `set_window_size`, and `set_window_visible` across windows. `WINDOW_CLOSE_REQUESTED` destroys the window. The runtime keeps handle ids only: it removes each one on `WINDOW_DESTROYED` / `WEBVIEW_DESTROYED`, and calls `lng_quit` when none is left (unless `keep_alive_in_tray(true)` is active on a session with a live `StatusNotifierWatcher`, in which case `MenuTrayCtx::quit_app()` drains all windows and quits). Then `run` calls `lng_shutdown`, wakes any dialog waiters, joins the worker pool, checks that no handle is left, and drops the app state ([RT#6](abi/long-platform.md#shutdown-rules)). `LNG_E_GONE` from a call is not an error: the window, page or request went away first.
 
 ## Panics
 
@@ -104,4 +105,4 @@ Main-thread stack overflow uses an alternate signal stack (`sigaltstack`); async
 - `permissions-test`: an (origin, command) -> decision table, and the empty policy.
 - `long-test`: asset paths and media types, and `ipc::handle` with origins that a page cannot produce.
 - the greet example, built only.
-- `e2e-app` under xvfb on the real long-platform: greet, each structured error, malformed and oversized bodies, escaping, emit, non-blocking async commands, progress emits, `"busy"` backpressure without HTTP 503, stale-reload `close_window` abort, mid-flight shutdown cancellation, CSP, a subframe, a blocked navigation, and a clean exit with no live handles. Additional runs invoke sync (`--crash`) and async (`--crash-async`) panicking commands and expect the fatal crash lines.
+- `e2e-app` under xvfb on the real long-platform: greet, each structured error, opt-in dialog permission and argument checks, malformed and oversized bodies, escaping, emit, non-blocking async commands, progress emits, `"busy"` backpressure without HTTP 503, multi-window spawn/`emit_to`/close, stale-reload `close_window` abort, mid-flight shutdown cancellation, menu/tray wiring with watcher-less `keep_alive_in_tray` fallback, CSP, a subframe, a blocked navigation, and a clean exit with no live handles. Additional runs invoke sync (`--crash`) and async (`--crash-async`) panicking commands and expect the fatal crash lines.

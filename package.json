@@ -7,6 +7,7 @@
     "node": ">=26"
   },
   "scripts": {
+    "build": "tsc -p packages/api/tsconfig.build.json && tsc -p packages/cli/tsconfig.build.json",
     "typecheck": "tsc -p packages/api && tsc -p packages/cli && tsc -p examples/react",
     "test": "node --test \"packages/*/test/*.test.ts\"",
     "test:e2e": "node --test --test-concurrency=1 \"tests/e2e/*.test.ts\""

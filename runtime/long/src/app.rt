@@ -20,6 +20,7 @@ pub struct App {
     pub(crate) height: u32,
     pub(crate) devtools: bool,
     pub(crate) assets: &'static [Asset],
+    pub(crate) bundle_names: &'static [&'static str],
     pub(crate) commands: Vec<(String, Handler)>,
     pub(crate) worker_count: usize,
     pub(crate) pool: Option<WorkerPool>,
@@ -44,7 +45,7 @@ impl App {
         let mut policy = Policy::new();
         policy.allow_origin(APP_ORIGIN);
         App {
-            title: String::from("Long"), width: 800, height: 600, devtools: false, assets: &[],
+            title: String::from("Long"), width: 800, height: 600, devtools: false, assets: &[], bundle_names: &[],
             commands: Vec::new(), worker_count: DEFAULT_WORKERS, pool: None, policy,
             dev_origin: String::new(),
             initial_windows: Vec::new(), windows: Vec::new(), handles: Vec::new(),
@@ -54,33 +55,15 @@ impl App {
         }
     }
 
-    pub fn title(mut self, title: &str) -> App {
-        self.title = String::from(title);
-        self
-    }
-
-    pub fn size(mut self, width: u32, height: u32) -> App {
-        self.width = width;
-        self.height = height;
-        self
-    }
-
+    pub fn title(mut self, title: &str) -> App { self.title = String::from(title); self }
+    pub fn size(mut self, width: u32, height: u32) -> App { self.width = width; self.height = height; self }
     /// Release builds of long-platform ignore this (RT#10).
-    pub fn devtools(mut self, enabled: bool) -> App {
-        self.devtools = enabled;
-        self
-    }
-
+    pub fn devtools(mut self, enabled: bool) -> App { self.devtools = enabled; self }
     /// Adds a startup window. If omitted, a default `"main"` window is opened from title/size.
-    pub fn window(mut self, config: WindowConfig) -> App {
-        self.initial_windows.push(config);
-        self
-    }
-
-    pub fn assets(mut self, assets: &'static [Asset]) -> App {
-        self.assets = assets;
-        self
-    }
+    pub fn window(mut self, config: WindowConfig) -> App { self.initial_windows.push(config); self }
+    pub fn assets(mut self, assets: &'static [Asset]) -> App { self.assets = assets; self }
+    /// Uses `.incbin` embedded bytes provided by generated `bundle_assets.{S,c}` (RTv2#2).
+    pub fn bundle_assets(mut self, names: &'static [&'static str]) -> App { self.bundle_names = names; self }
 
     /// Development only (RT#10): generated only by `long dev`.
     pub fn dev_server(mut self, url: &str) -> App {

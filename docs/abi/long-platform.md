@@ -27,7 +27,7 @@ States: `NEW` -> (`lng_init`) `READY` -> (`lng_run`) `RUNNING` -> (`lng_run` ret
 
 ## Functions
 
-Every function that returns `int32_t` returns `LNG_OK` or an `LNG_E_*` code. Once the state is `STOPPED`, every call except `lng_abi_version` and `lng_last_error` returns `LNG_E_STOPPED`.
+Every function that returns `int32_t` returns `LNG_OK` or an `LNG_E_*` code, and returns `LNG_E_STOPPED` once the state is `STOPPED`. Stateless accessors (`lng_abi_version`, `lng_last_error`, `lng_bundle_asset_*`) may be called in any state.
 
 | Function | Thread | Ownership and notes |
 |---|---|---|
@@ -55,6 +55,9 @@ Every function that returns `int32_t` returns `LNG_OK` or an `LNG_E_*` code. Onc
 | `lng_dialog_message(parent, opts, *out_id)` | main | v0.2. Opens a non-blocking native info/warning/error/confirm dialog (`parent` may be 0). Result arrives as `DIALOG_RESULT`. |
 | `lng_tray_set(opts, menu, count)` | main | v0.2. Registers a Linux D-Bus `StatusNotifierItem` + `com.canonical.dbusmenu` tray icon. Returns `LNG_E_PLATFORM` if no `StatusNotifierWatcher` owns the bus name. |
 | `lng_tray_clear()` | main | v0.2. Unregisters the tray objects and releases the dedicated SNI bus name. |
+| `lng_bundle_asset_count()` | any | v0.2. Number of `.incbin` embedded assets (`0` via weak fallback in `platform/common/bundle-stub.c` when unbundled). |
+| `lng_bundle_asset_ptr(index)` | any | v0.2. Non-NULL pointer to read-only bytes for asset `index` (empty sentinel if out of range or 0-length). |
+| `lng_bundle_asset_len(index)` | any | v0.2. Byte length of asset `index` (`0` if out of range). |
 
 ## Events
 
@@ -91,7 +94,7 @@ Ids are `uint64_t`, start at 1 and are never reused within a process. Handles pa
 
 - **S1.** Rattle calls `lng_shutdown` only after `lng_run` has returned.
 - **S2.** The state becomes `STOPPED` first. From then on, `lng_post_to_main` from any thread returns `LNG_E_STOPPED` and does not take `user`.
-- **S3.** C answers 503 to every pending scheme and IPC request, and ignores every pending navigation decision.
+- **S3.** C answers 503 to every pending scheme and IPC request, ignores every pending navigation decision, closes pending native dialogs, and unregisters the tray.
 - **S4.** C destroys the remaining windows. Their destroy events are discarded, not delivered.
 - **S5.** C calls every queued task with `cancelled = 1`, so Rattle can free each `user`.
 - **S6.** C clears the event handler and returns. Only then may Rattle drop the handler's `user`.
@@ -123,11 +126,11 @@ Native -> JS: `lng_webview_post_message` hands the string to the bridge's receiv
 - **Dependencies:** GTK 3, WebKitGTK 4.1 >= 2.40 (checked by `lng_init`, which otherwise returns `LNG_E_PLATFORM`), and libsoup 3. On Ubuntu 24.04: `libgtk-3-dev libwebkit2gtk-4.1-dev`. Headless tests need `xvfb` and `dbus-x11` (WebKit's processes need a session bus).
 - **Build and test:**
   - `make -C platform` builds `~/long-build/platform/liblng-platform.a`.
-  - `make -C platform check` runs the unit, loop and e2e tests. Add `ASAN=1` for ASan + UBSan + LSan with [`tests/lsan.supp`](../../platform/tests/lsan.supp), or `RELEASE=1` for a release build.
+  - `make -C platform check` runs the unit, loop, UI (dialogs/menus/tray), and WebKit e2e tests. Add `ASAN=1` for ASan + UBSan + LSan with [`tests/lsan.supp`](../../platform/tests/lsan.supp), or `RELEASE=1` for a release build.
   - `platform/tests/abi-layout/run.sh` links the Rattle layout test against the library.
 - **Crash line:** `lng_init` installs SIGILL and SIGTRAP handlers on an alternate stack. A Rattle panic (SIGILL) or stack overflow (SIGTRAP) prints nothing by itself, so C writes `long: fatal: ...` to stderr, naming the event kind being handled, and the process then dies under the previous action.
 - **Main-frame flag:**
-  - IPC: the flag is set when the request's `Referer` (the bridge sends the full URL) equals the page URL. JS can only blank the referrer or name another same-origin URL, so the flag is advisory. The `Origin` header is the security boundary.
+  - IPC: the flag is set when the request's `Referer` (the bridge sends the full URL) equals the page URL (ignoring any `#fragment`). JS can only blank the referrer or name another same-origin URL, so the flag is advisory. The `Origin` header is the security boundary.
   - Navigation: WebKitGTK does not expose the frame of a navigation, so `NAVIGATION_REQUEST` never sets `LNG_F_MAIN_FRAME` on Linux.
 - **Measured** (e2e harness, Ubuntu 24.04, WebKitGTK 2.52.6, xvfb):
   - 10,000 IPC roundtrips with no ASan, UBSan or LSan finding.

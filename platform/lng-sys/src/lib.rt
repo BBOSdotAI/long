@@ -185,4 +185,7 @@ unsafe extern "C" {
     pub fn lng_dialog_message(parent_window: u64, options: &LngMessageDialogOptions, out_id: &mut u64) -> i32;
     pub fn lng_tray_set(options: &LngTrayOptions, menu: &[LngMenuItem]) -> i32;
     pub safe fn lng_tray_clear() -> i32;
+    pub safe fn lng_bundle_asset_count() -> usize;
+    pub safe fn lng_bundle_asset_ptr(index: usize) -> *const u8;
+    pub safe fn lng_bundle_asset_len(index: usize) -> usize;
 }

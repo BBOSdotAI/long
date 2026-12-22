@@ -26,6 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test
       - run: make -C platform check
@@ -34,3 +35,12 @@ jobs:
       - run: bash platform/tests/abi-layout/run.sh
       - run: bash runtime/tests/run.sh
       - run: pnpm test:e2e
+      - name: Verify Debian package install
+        run: |
+          set -euo pipefail
+          (cd examples/react && node ../../packages/cli/bin/long.mjs package --format deb)
+          dpkg -i examples/react/build/packages/greet-react_0.1.0_amd64.deb
+          test -x /usr/bin/greet_react
+          test -f /usr/share/applications/ai.bbos.long.greet-react.desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/ai.bbos.long.greet-react.png
+          dpkg -r greet-react

@@ -24,6 +24,12 @@ Long builds its backend with the Rattle compiler from upstream `anthropics/rattl
 
 ## Procedure
 
+### Quick install (`long setup`)
+
+Run `long setup` (or `long setup --from <URL_OR_PATH>`) to download `rattle-toolchain-3237c1496bb7.tar.xz`, verify its archive SHA-256 **before** extraction, reject links or traversal entries, verify all 44 pinned file hashes, and install atomically into `~/.cache/long/toolchain/<sha>`. `spike/build.sh` looks up `$TOOLCHAIN`, then `~/rattle-toolchain/<sha>`, then `~/.cache/long/toolchain/<sha>`.
+
+### Bootstrap from source
+
 1. Windows, elevated PowerShell: `scripts/setup-wsl.ps1` (writes `.wslconfig`: `memory=26GB`, `swap=32GB`, `processors=12`, `networkingMode=mirrored` because NAT mode lost outbound TCP on this host after the bootstrap; installs Ubuntu 24.04). Reboot if asked.
 2. Inside WSL, in `tmux`: copy `scripts/build-rattle.sh` to `~` and run it. It bootstraps, packages `~/rattle-toolchain/<sha>/` (compiler + std `.rti` with the `.rtc/.rtg/.rts/.rtb/.rto` files rattle reads beside it + `SHA256SUMS`) and runs smoke tests. A rerun reuses an existing `build/rattle`; `--force` bootstraps again.
 3. If bootstrap is OOM-killed: it cannot resume. Retry once on a >= 32 GiB AVX2 cloud box, then copy the artifact back.
@@ -89,8 +95,9 @@ f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  ./rattle
 | Peak memory (RAM + swap, 5-min samples) | ~8.4 GB, swap unused |
 | Stage 4 = stage 5, `build/rattle` sha256 | `f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0` |
 | Spike build (CLI, dev) | 0-1 s each; binaries 149-282 KB |
-| 1 MiB asset embed | Rattle static array: 0.3 s, 182 MB peak RSS; 8 MiB: 1.7 s, 1.2 GB |
+| Asset embed (Phase 1 static array) | 1 MiB: 0.3 s, 182 MB peak RSS; 8 MiB: 1.7 s, 1.2 GB |
+| Asset embed (v0.2 `.incbin`) | 16 MiB: 92.5 MB peak RSS (`GNU_STACK RW` via `.note.GNU-stack` + `-Wl,-z,noexecstack`) |
 
 ## Build path
 
-CLI, decided by the Phase 1 spikes: `rattle bodies` -> `object` -> `imports` -> `cc imports.o *.c $(pkg-config ...)` -> `rattle link --unproved --image` (see `spike/build.sh`). It needs only the packaged toolchain (no Bazel, no upstream checkout), and the image has no Rust std, so app developers don't need rustup. Set `--foreign-stack 1048576`; a value near `ulimit -s` traps at start. Details: [phase-01-go-no-go.md](reports/phase-01-go-no-go.md).
+CLI, decided by the Phase 1 spikes: `rattle bodies` -> `object` -> `imports` -> `cc -Wl,-z,noexecstack imports.o *.c *.o $(pkg-config ...)` (including `.incbin` asset objects compiled from generated `bundle_assets.S`) -> `rattle link --unproved --image` (see `spike/build.sh`). It needs only the packaged toolchain (no Bazel, no upstream checkout), and the image has no Rust std, so app developers don't need rustup. Set `--foreign-stack 1048576`; a value near `ulimit -s` traps at start. Details: [phase-01-go-no-go.md](reports/phase-01-go-no-go.md).

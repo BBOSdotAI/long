@@ -4,10 +4,16 @@
   "description": "Call Rattle commands from a Long app's frontend.",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "files": [
-    "src"
+    "dist"
   ]
 }

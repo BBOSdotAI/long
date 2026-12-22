@@ -5,3 +5,5 @@ docs/reports/
 node_modules/
 dist/
 examples/*/build/
+packages/*/dist/
+packages/cli/vendor/

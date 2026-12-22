@@ -140,11 +140,11 @@ static void on_event(const LngEvent *ev, void *user) {
         CHECK(lng_window_set_menu(win1, m1, 2) == LNG_OK);
         LngFileDialogOptions fo = {.kind = LNG_DIALOG_SAVE_FILE, .title = (const uint8_t *)"Save", .title_len = 4,
                                    .default_name = (const uint8_t *)"line1\nline2.txt", .default_name_len = 15};
-        CHECK(lng_dialog_file(win1, &fo, &d_save) == LNG_OK);
+        CHECK(lng_dialog_file(0, &fo, &d_save) == LNG_OK);
         LngFileDialogOptions fm = {.kind = LNG_DIALOG_OPEN_FILES, .title = (const uint8_t *)"Open", .title_len = 4,
                                    .filter_name = (const uint8_t *)"Text", .filter_name_len = 4,
                                    .filter_patterns = (const uint8_t *)"*.txt;*.md", .filter_patterns_len = 10};
-        CHECK(lng_dialog_file(win1, &fm, &d_multi) == LNG_OK);
+        CHECK(lng_dialog_file(0, &fm, &d_multi) == LNG_OK);
         LngMessageDialogOptions mo1 = {LNG_MSG_CONFIRM, LNG_BTN_YES_NO, (const uint8_t *)"Ask", 3, (const uint8_t *)"Sure?", 5};
         LngMessageDialogOptions mo2 = {LNG_MSG_CONFIRM, LNG_BTN_YES_NO, (const uint8_t *)"Ask2", 4, (const uint8_t *)"Sure?", 5};
         CHECK(lng_dialog_message(win1, &mo1, &d_msg) == LNG_OK);
