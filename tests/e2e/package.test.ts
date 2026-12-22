@@ -31,7 +31,8 @@ test('standalone packaged CLI builds and runs .deb and .AppImage outside the rep
   };
   const tgz = tarball('long-apps-cli-');
 
-  const cliDir = join(tmp, 'cli-install');
+  // Under node_modules, as npm installs it: SDK paths must not be mistaken for app dependencies.
+  const cliDir = join(tmp, 'node_modules/@long-apps');
   mkdirSync(cliDir, { recursive: true });
   mustRun('tar', ['-xzf', tgz, '-C', cliDir], tmp);
   const longBin = join(cliDir, 'package/bin/long.mjs');

@@ -1,6 +1,6 @@
 {
   "name": "@long-apps/api",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Call Rattle commands from a Long app's frontend.",
   "license": "Apache-2.0 OR MIT",
   "repository": {

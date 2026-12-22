@@ -126,7 +126,9 @@ function init(sdk: SdkInfo, target: string): void {
   const identifier = `com.example.${debPackage}`;
   if (!/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/.test(identifier)) throw new CliError(`unusable app identifier: ${identifier}`);
   const skip = /[/\\](node_modules|dist|build)([/\\]|$)/;
-  cpSync(join(sdk.root, 'examples/react'), dir, { recursive: true, filter: (source) => !skip.test(source) });
+  const template = join(sdk.root, 'examples/react');
+  // Match below the template only: an installed CLI itself lives under node_modules.
+  cpSync(template, dir, { recursive: true, filter: (source) => !skip.test(source.slice(template.length)) });
   const pkgPath = join(dir, 'package.json');
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
   pkg.name = appBase;
