@@ -36,6 +36,7 @@ jobs:
       - run: bash runtime/tests/run.sh
       - run: pnpm test:e2e
       - name: Verify Debian package install
+        shell: bash
         run: |
           set -euo pipefail
           (cd examples/react && node ../../packages/cli/bin/long.mjs package --format deb)
