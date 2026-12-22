@@ -1,18 +1,31 @@
 {
   "name": "@long-apps/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Create, run, build and package Long apps.",
-  "private": true,
+  "license": "Apache-2.0 OR MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BBOSdotAI/long.git",
+    "directory": "packages/cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "engines": {
     "node": ">=22"
   },
   "bin": {
-    "long": "./bin/long.mjs"
+    "long": "bin/long.mjs"
   },
   "files": [
     "bin",
     "dist",
-    "vendor"
-  ]
+    "vendor",
+    "LICENSE-MIT",
+    "LICENSE-APACHE-2.0"
+  ],
+  "scripts": {
+    "prepack": "bash ../../scripts/pack-cli-vendor.sh"
+  }
 }

@@ -1,4 +1,4 @@
-// Standalone CLI & Linux packaging E2E: packs @long-apps/cli + vendored SDK + @long-apps/api,
+// Standalone CLI & Linux packaging E2E: packs @long-apps/cli (with the vendored SDK) and @long-apps/api,
 // scaffolds outside the repo, builds release binary, checks NX GNU_STACK + RT#10 markers,
 // packages .deb & .AppImage, and executes both headless under xvfb-run (RTv2#2, #6, #7, #12).
 import assert from 'node:assert/strict';
@@ -21,24 +21,34 @@ test('standalone packaged CLI builds and runs .deb and .AppImage outside the rep
   const tmp = mkdtempSync(join(tmpdir(), 'long-pkg-e2e-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
 
-  mustRun('bash', [join(root, 'scripts/pack-cli-vendor.sh')], root);
-  mustRun('npm', ['pack', '--silent', '--pack-destination', tmp], join(root, 'packages/cli'));
-  const tgz = readdirSync(tmp).find((f) => f.startsWith('long-apps-cli-') && f.endsWith('.tgz'));
-  assert.ok(tgz, 'missing packed @long-apps/cli tarball');
+  for (const name of ['api', 'cli']) {
+    mustRun('npm', ['pack', '--silent', '--pack-destination', tmp], join(root, 'packages', name));
+  }
+  const tarball = (prefix: string): string => {
+    const file = readdirSync(tmp).find((f) => f.startsWith(prefix) && f.endsWith('.tgz'));
+    assert.ok(file, `missing packed tarball: ${prefix}`);
+    return join(tmp, file);
+  };
+  const tgz = tarball('long-apps-cli-');
 
   const cliDir = join(tmp, 'cli-install');
   mkdirSync(cliDir, { recursive: true });
-  mustRun('tar', ['-xzf', join(tmp, tgz), '-C', cliDir], tmp);
+  mustRun('tar', ['-xzf', tgz, '-C', cliDir], tmp);
   const longBin = join(cliDir, 'package/bin/long.mjs');
 
   const appDir = join(tmp, 'smoke_app');
   mustRun(process.execPath, [longBin, 'init', appDir], tmp);
 
-  // Verify standalone vendor wiring (RTv2#6).
-  assert.ok(existsSync(join(appDir, 'vendor/long-apps-api.tgz')), 'vendored API tarball missing');
-  const pkg = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf8'));
-  assert.equal(pkg.dependencies['@long-apps/api'], 'file:./vendor/long-apps-api.tgz');
-  assert.equal(pkg.devDependencies?.['@long-apps/cli'], undefined);
+  // A standalone app depends on the published packages (RTv2#6).
+  const pkgPath = join(appDir, 'package.json');
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+  const { version } = JSON.parse(readFileSync(join(root, 'packages/cli/package.json'), 'utf8'));
+  assert.equal(pkg.dependencies['@long-apps/api'], `^${version}`);
+  assert.equal(pkg.devDependencies['@long-apps/cli'], `^${version}`);
+  // Install the local tarballs, so the test does not depend on what the registry holds.
+  pkg.dependencies['@long-apps/api'] = `file:${tarball('long-apps-api-')}`;
+  pkg.devDependencies['@long-apps/cli'] = `file:${tgz}`;
+  writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
 
   // Wire a release-safe smoke command so packaged release binaries prove React -> IPC -> Rattle.
   writeFileSync(

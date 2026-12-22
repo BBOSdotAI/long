@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds @long-apps/{api,cli} dist/ outputs and stages standalone SDK assets + long-apps-api.tgz
+# Builds @long-apps/{api,cli} dist/ outputs and stages standalone SDK assets
 # into packages/cli/vendor/ so @long-apps/cli works outside this monorepo (RTv2#6).
 set -euo pipefail
 root=$(realpath "$(dirname "$0")/..")
@@ -22,10 +22,5 @@ cp "$root/spike/build.sh" "$vendor/spike/"
 
 (cd "$root/examples/react" && tar --exclude=node_modules --exclude=dist --exclude=build -cf - .) \
   | tar -xf - -C "$vendor/examples/react"
-
-pack_tmp=$(mktemp -d)
-trap 'rm -rf "$pack_tmp"' EXIT
-(cd "$root/packages/api" && npm pack --silent --pack-destination "$pack_tmp" >/dev/null)
-cp "$pack_tmp"/long-apps-api-*.tgz "$vendor/long-apps-api.tgz"
 
 echo "packed CLI vendor into $vendor"

@@ -134,12 +134,10 @@ function init(sdk: SdkInfo, target: string): void {
     pkg.dependencies['@long-apps/api'] = `link:${join(sdk.root, 'packages/api')}`;
     pkg.devDependencies['@long-apps/cli'] = `link:${join(sdk.root, 'packages/cli')}`;
   } else {
-    const apiTarball = join(sdk.root, 'long-apps-api.tgz');
-    if (!existsSync(apiTarball)) throw new CliError(`missing vendored API tarball: ${apiTarball}`);
-    mkdirSync(join(dir, 'vendor'), { recursive: true });
-    copyFileSync(apiTarball, join(dir, 'vendor/long-apps-api.tgz'));
-    pkg.dependencies['@long-apps/api'] = 'file:./vendor/long-apps-api.tgz';
-    delete pkg.devDependencies?.['@long-apps/cli'];
+    // @long-apps/api and @long-apps/cli are released together under one version.
+    const { version } = JSON.parse(readFileSync(join(import.meta.dirname, '../package.json'), 'utf8'));
+    pkg.dependencies['@long-apps/api'] = `^${version}`;
+    pkg.devDependencies['@long-apps/cli'] = `^${version}`;
   }
   writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
   const cfgPath = join(dir, 'long.config.json');
@@ -148,7 +146,7 @@ function init(sdk: SdkInfo, target: string): void {
   cfgJson.productName = appBase;
   writeFileSync(cfgPath, `${JSON.stringify(cfgJson, null, 2)}\n`);
   loadConfig(dir, true);
-  console.log(`long: created ${dir}\n  cd ${target} && pnpm install && long dev`);
+  console.log(`long: created ${dir}\n  cd ${target} && pnpm install && pnpm long dev`);
 }
 
 async function packageApp(sdk: SdkInfo, dir: string, formatArg: string | undefined): Promise<void> {

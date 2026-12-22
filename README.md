@@ -23,7 +23,7 @@ pnpm long build                   # release binary: examples/react/build/greet_r
 pnpm long package --format all    # .deb + .AppImage under examples/react/build/packages/
 ```
 
-Start a new app from the repo root with `node packages/cli/bin/long.mjs init ~/my-app`, or bundle a standalone `@long-apps/cli` tarball with `bash scripts/pack-cli-vendor.sh && (cd packages/cli && npm pack)`.
+Start a new app from the repo root with `node packages/cli/bin/long.mjs init ~/my-app`, or, outside this repo, with `npx @long-apps/cli init my-app`.
 
 ## Writing an app
 
@@ -80,4 +80,8 @@ CI (`.github/workflows/ci.yml`) runs the entire matrix plus a live `dpkg -i` ver
 - **Pinned toolchain.** Rattle is pinned to one upstream commit and checked by SHA-256 ([toolchain](docs/toolchain.md)). It is an experimental language, and upstream is not maintained for Long.
 - **Linux x86-64 only.** Windows (WebView2) and macOS (WKWebView) remain deferred pending Rattle fork PE/Mach-O maturity.
 - **A panic is a crash.** A panic in Rattle code (main thread or async worker) ends the process (`SIGILL`) after one diagnostic line. Commands should return `Err`.
-- **Pre-publish packages.** `@long-apps/api` and `@long-apps/cli` are currently `private` in git; `scripts/pack-cli-vendor.sh` + `npm pack` builds standalone offline tarballs for local distribution.
+- **Releases.** `@long-apps/api` and `@long-apps/cli` share one version and are published by the `publish` workflow (`.github/workflows/publish.yml`), which needs the `NPM_TOKEN` secret.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE-2.0) or [MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution you intentionally submit for inclusion in Long is dual licensed as above, without any additional terms or conditions.
