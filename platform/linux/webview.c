@@ -130,7 +130,7 @@ int32_t lng_webview_create(uint64_t window_handle, const LngWebviewOptions *opti
     g_signal_connect(webview->view, "load-changed", G_CALLBACK(on_load_changed), webview);
     g_signal_connect(webview->view, "create", G_CALLBACK(on_create), webview);
     g_signal_connect(webview->view, "destroy", G_CALLBACK(on_destroy), webview);
-    gtk_container_add(GTK_CONTAINER(window->widget), GTK_WIDGET(webview->view));
+    gtk_box_pack_start(GTK_BOX(window->vbox), GTK_WIDGET(webview->view), TRUE, TRUE, 0);
     gtk_widget_show(GTK_WIDGET(webview->view));
     window->webview = webview->handle;
     *out_webview = webview->handle;

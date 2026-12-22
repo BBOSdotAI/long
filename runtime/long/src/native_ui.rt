@@ -1,0 +1,195 @@
+//! Native menus, system tray config/context, and opt-in path-free JS message/confirm dialogs (RTv2#4, #10, #14).
+
+use crate::app::App;
+use crate::command::{AsyncCtx, CommandError};
+use crate::dialogs::{MessageButtons, MessageKind};
+use crate::sys::check;
+use crate::windows::{WindowAction, WindowConfig, apply_action, begin_quit};
+use ipc_protocol::{Json, event_message};
+use lng_sys::*;
+
+const MAX_DIALOG_TITLE: usize = 256;
+const MAX_DIALOG_MESSAGE: usize = 4096;
+
+#[derive(Drop)]
+pub(crate) struct MenuEntry {
+    pub id: u32,
+    pub parent_id: u32,
+    pub kind: u32,
+    pub flags: u32,
+    pub label: String,
+    pub accel: String,
+}
+
+#[derive(Drop)]
+pub struct Menu { pub(crate) items: Vec<MenuEntry> }
+
+impl Menu {
+    pub fn new() -> Menu { Menu { items: Vec::new() } }
+    pub fn submenu(mut self, id: u32, label: &str) -> Menu {
+        self.items.push(MenuEntry { id, parent_id: 0, kind: LNG_MENU_SUBMENU, flags: LNG_MENU_ENABLED, label: String::from(label), accel: String::new() });
+        self
+    }
+    pub fn item(mut self, parent_id: u32, id: u32, label: &str, accel: &str) -> Menu {
+        self.items.push(MenuEntry { id, parent_id, kind: LNG_MENU_ITEM, flags: LNG_MENU_ENABLED, label: String::from(label), accel: String::from(accel) });
+        self
+    }
+    pub fn check_item(mut self, parent_id: u32, id: u32, label: &str, checked: bool, accel: &str) -> Menu {
+        let flags = if checked { LNG_MENU_ENABLED | LNG_MENU_CHECKED } else { LNG_MENU_ENABLED };
+        self.items.push(MenuEntry { id, parent_id, kind: LNG_MENU_CHECK, flags, label: String::from(label), accel: String::from(accel) });
+        self
+    }
+    pub fn separator(mut self, parent_id: u32, id: u32) -> Menu {
+        self.items.push(MenuEntry { id, parent_id, kind: LNG_MENU_SEPARATOR, flags: LNG_MENU_ENABLED, label: String::new(), accel: String::new() });
+        self
+    }
+}
+
+#[derive(Drop)]
+pub struct TrayConfig {
+    pub(crate) title: String,
+    pub(crate) tooltip: String,
+    pub(crate) icon_png: Vec<u8>,
+    pub(crate) menu: Menu,
+}
+
+impl TrayConfig {
+    pub fn new(title: &str) -> TrayConfig {
+        TrayConfig { title: String::from(title), tooltip: String::new(), icon_png: Vec::new(), menu: Menu::new() }
+    }
+    pub fn tooltip(mut self, tip: &str) -> TrayConfig { self.tooltip = String::from(tip); self }
+    pub fn icon_png(mut self, bytes: &[u8]) -> TrayConfig { self.icon_png = bytes.to_vec(); self }
+    pub fn menu(mut self, menu: Menu) -> TrayConfig { self.menu = menu; self }
+}
+
+#[derive(Clone, Copy)]
+pub enum TrayEvent { Activate, Menu(u32) }
+
+pub type MenuHandler = fn(&mut MenuTrayCtx, &str, u32);
+pub type TrayHandler = fn(&mut MenuTrayCtx, TrayEvent);
+
+#[derive(Drop)]
+pub struct MenuTrayCtx {
+    pub(crate) actions: Vec<WindowAction>,
+    pub(crate) quit: bool,
+}
+
+impl MenuTrayCtx {
+    pub(crate) fn new() -> MenuTrayCtx { MenuTrayCtx { actions: Vec::new(), quit: false } }
+    pub fn quit_app(&mut self) { self.quit = true; }
+    pub fn open_window(&mut self, config: WindowConfig) { self.actions.push(WindowAction::Open(config)); }
+    pub fn close_window_label(&mut self, label: &str) { self.actions.push(WindowAction::CloseLabel(String::from(label))); }
+    pub fn set_window_visible(&mut self, label: &str, visible: bool) {
+        self.actions.push(WindowAction::SetVisible { label: String::from(label), visible });
+    }
+    pub fn emit_to(&mut self, label: &str, event: &str, payload: &Json) {
+        self.actions.push(WindowAction::EmitTo { label: String::from(label), message: event_message(event, payload) });
+    }
+    pub fn emit_all(&mut self, event: &str, payload: &Json) {
+        self.actions.push(WindowAction::EmitAll { message: event_message(event, payload) });
+    }
+}
+
+pub(crate) fn flush_ctx(app: &mut App, ctx: MenuTrayCtx) {
+    let MenuTrayCtx { actions, quit } = ctx;
+    if quit { begin_quit(app); return; }
+    for action in actions { apply_action(app, action); }
+}
+
+fn to_raw_items(menu: &Menu) -> Vec<LngMenuItem> {
+    let mut out = Vec::new();
+    for it in menu.items.iter() {
+        out.push(LngMenuItem {
+            id: it.id, parent_id: it.parent_id, kind: it.kind, flags: it.flags,
+            label: it.label.as_ptr(), label_len: it.label.len(), accel: it.accel.as_ptr(), accel_len: it.accel.len(),
+        });
+    }
+    out
+}
+
+pub(crate) fn apply_window_menu(window: u64, menu: &Menu) {
+    if menu.items.is_empty() { return; }
+    let raw = to_raw_items(menu);
+    check("lng_window_set_menu", unsafe { lng_window_set_menu(window, &raw) });
+}
+
+pub(crate) fn init_tray(app: &mut App) {
+    let tray = match &app.tray_config {
+        Some(t) => t,
+        None => { app.keep_alive_in_tray = false; return; }
+    };
+    let raw_menu = to_raw_items(&tray.menu);
+    let opts = LngTrayOptions {
+        title: tray.title.as_ptr(), title_len: tray.title.len(),
+        tooltip: tray.tooltip.as_ptr(), tooltip_len: tray.tooltip.len(),
+        icon_png: if tray.icon_png.is_empty() { b"".as_ptr() } else { tray.icon_png.as_ptr() },
+        icon_png_len: tray.icon_png.len(),
+    };
+    let rc = unsafe { lng_tray_set(&opts, &raw_menu) };
+    if rc != LNG_OK {
+        if rc == LNG_E_PLATFORM { eprintln!("long: system tray unavailable on this session; disabling keep_alive_in_tray"); }
+        else { check("lng_tray_set", rc); }
+        app.keep_alive_in_tray = false;
+    }
+}
+
+fn parse_dialog_strings<'a>(args: &'a Json) -> Result<(&'a str, &'a str), CommandError> {
+    let message = match args.get("message") {
+        Some(Json::String(m)) if m.len() <= MAX_DIALOG_MESSAGE && !m.as_bytes().contains(&0) => m.as_str(),
+        Some(Json::String(_)) => return Err(CommandError::new("bad_args", "dialog message invalid or exceeds 4096 bytes")),
+        _ => return Err(CommandError::new("bad_args", "dialog needs a string `message`")),
+    };
+    let title = match args.get("title") {
+        None | Some(Json::Null) => "",
+        Some(Json::String(t)) if t.len() <= MAX_DIALOG_TITLE && !t.as_bytes().contains(&0) => t.as_str(),
+        Some(Json::String(_)) => return Err(CommandError::new("bad_args", "dialog title invalid or exceeds 256 bytes")),
+        _ => return Err(CommandError::new("bad_args", "dialog `title` must be a string")),
+    };
+    Ok((title, message))
+}
+
+pub(crate) fn cmd_dialog_message(ctx: &AsyncCtx, args: &Json) -> Result<Json, CommandError> {
+    let (title, message) = parse_dialog_strings(args)?;
+    let kind = match args.get("kind") {
+        None | Some(Json::Null) => MessageKind::Info,
+        Some(Json::String(s)) if s == "info" => MessageKind::Info,
+        Some(Json::String(s)) if s == "warning" => MessageKind::Warning,
+        Some(Json::String(s)) if s == "error" => MessageKind::Error,
+        _ => return Err(CommandError::new("bad_args", "kind must be info, warning, or error")),
+    };
+    let _ = ctx.message_box(kind, MessageButtons::Ok, title, message);
+    Ok(Json::Null)
+}
+
+pub(crate) fn cmd_dialog_confirm(ctx: &AsyncCtx, args: &Json) -> Result<Json, CommandError> {
+    let (title, message) = parse_dialog_strings(args)?;
+    let buttons = match args.get("buttons") {
+        None | Some(Json::Null) => MessageButtons::OkCancel,
+        Some(Json::String(s)) if s == "ok_cancel" => MessageButtons::OkCancel,
+        Some(Json::String(s)) if s == "yes_no" => MessageButtons::YesNo,
+        _ => return Err(CommandError::new("bad_args", "buttons must be ok_cancel or yes_no")),
+    };
+    Ok(Json::Bool(ctx.message_box(MessageKind::Confirm, buttons, title, message)))
+}
+
+impl App {
+    pub fn menu(mut self, menu: Menu, on_click: MenuHandler) -> App {
+        self.window_menu = Some(menu);
+        self.on_menu = Some(on_click);
+        self
+    }
+    pub fn tray(mut self, config: TrayConfig, on_event: TrayHandler) -> App {
+        self.tray_config = Some(config);
+        self.on_tray = Some(on_event);
+        self
+    }
+    pub fn keep_alive_in_tray(mut self, enabled: bool) -> App {
+        self.keep_alive_in_tray = enabled;
+        self
+    }
+    /// Registers opt-in path-free `long.dialog.message` (`-> null`) and `long.dialog.confirm` (`-> bool`).
+    pub fn with_message_dialogs(self) -> App {
+        self.command_async("long.dialog.message", cmd_dialog_message)
+            .command_async("long.dialog.confirm", cmd_dialog_confirm)
+    }
+}

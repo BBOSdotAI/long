@@ -10,7 +10,7 @@ This is the C ABI between the Long runtime, written in Rattle, and `long-platfor
 | Ownership rules | [ownership.md](ownership.md) |
 | Trust boundary | [../security/trust-boundary.md](../security/trust-boundary.md) |
 
-Status: **v0.1 frozen 2026-12-21.** A minor version adds functions or event kinds. A major version changes or removes them.
+Status: **v0.2 (2026-12-22).** A minor version adds functions or event kinds. A major version changes or removes them. All v0.1 structs and functions remain binary-identical.
 
 ## Constraints from Rattle FFI
 
@@ -50,6 +50,11 @@ Every function that returns `int32_t` returns `LNG_OK` or an `LNG_E_*` code. Onc
 | `lng_webview_post_message(wv, generation, ptr, len)` | main | C copies the bytes and passes them as a string argument to the bridge's fixed receive function, never by building script text. If `generation` is 0 or does not match the current committed generation, C returns `LNG_E_GONE` and drops the message. |
 | `lng_navigation_decide(decision, allow)` | main | Answers one `NAVIGATION_REQUEST`, once. Returns `LNG_E_GONE` for an unknown, answered or cancelled id. |
 | `lng_scheme_respond(req, status, mime, headers, count, body, len)` | main | Answers one `SCHEME_REQUEST` or `IPC_MESSAGE`, once. C copies everything. Headers (CSP included) come from Rattle. On IPC responses C adds `Access-Control-Allow-Origin: long://app` unless Rattle set that header (clarified 2026-12-21: dev builds answer a dev-server origin). Returns `LNG_E_GONE` for an unknown, answered or cancelled id. |
+| `lng_window_set_menu(w, items, count)` | main | v0.2. Replaces or clears (`count == 0`) the window menu bar above the WebView. Validates acyclic `parent_id` references and accelerators. |
+| `lng_dialog_file(parent, opts, *out_id)` | main | v0.2. Opens a non-blocking native file/folder/save chooser (`parent` may be 0). Result arrives as `DIALOG_RESULT` (`id = *out_id`). Never runs a nested loop. |
+| `lng_dialog_message(parent, opts, *out_id)` | main | v0.2. Opens a non-blocking native info/warning/error/confirm dialog (`parent` may be 0). Result arrives as `DIALOG_RESULT`. |
+| `lng_tray_set(opts, menu, count)` | main | v0.2. Registers a Linux D-Bus `StatusNotifierItem` + `com.canonical.dbusmenu` tray icon. Returns `LNG_E_PLATFORM` if no `StatusNotifierWatcher` owns the bus name. |
+| `lng_tray_clear()` | main | v0.2. Unregisters the tray objects and releases the dedicated SNI bus name. |
 
 ## Events
 
@@ -66,6 +71,10 @@ Every function that returns `int32_t` returns `LNG_OK` or an `LNG_E_*` code. Onc
 | `NAVIGATION_REQUEST` | webview | decision | `uri` (target), `action`, `flags`, `generation` | call `lng_navigation_decide`. Subframe loads arrive here too. New-window requests are denied unless Rattle allows them, and v0 opens no second WebView even when allowed. |
 | `SCHEME_REQUEST` | webview | request | `uri`, `method`, `data`, `generation` | answer with `lng_scheme_respond` (assets for `long://app/...`) |
 | `WEBVIEW_COMMITTED` | webview | 0 | `generation` (v0.2) | track the committed navigation generation for cross-window `emit_to`/`emit_all` |
+| `DIALOG_RESULT` | parent window | dialog id | `action` (`1` accepted, `0` cancelled), `data` (binary/framed: NUL-separated `'\0'` valid UTF-8 paths; empty on cancel/message) | wake the waiting async worker and copy any selected paths |
+| `MENU_CLICKED` | window | 0 | `action` (`item_id`) | invoke the registered menu handler |
+| `TRAY_ACTIVATE` | 0 | 0 | `action` (`0`) | invoke the registered tray handler (`TrayEvent::Activate`) |
+| `TRAY_MENU_CLICKED` | 0 | 0 | `action` (`item_id`) | invoke the registered tray handler (`TrayEvent::Menu(id)`) |
 
 Ids are `uint64_t`, start at 1 and are never reused within a process. Handles pack a slot index and a generation, so a dead handle never matches a new window.
 
@@ -127,6 +136,6 @@ Native -> JS: `lng_webview_post_message` hands the string to the bridge's receiv
   - Over-limit bodies get 413.
   - No handles or requests are left after `lng_shutdown`.
 
-## Out of scope for v0
+## Out of scope for v0.2
 
-Dialogs, tray, menus, multiple webviews per window, async command handlers off the main thread, and custom user scripts. These are added later through a minor version.
+Multiple webviews per window, custom user scripts, Windows (WebView2), and macOS (WKWebView).

@@ -87,6 +87,8 @@ int32_t lng_shutdown(void) {
     lng__dispatch_set_stopped();
     lng__requests_cancel(0);    /* S3 */
     lng__decisions_cancel(0);
+    lng__dialogs_cancel_all();
+    lng__tray_shutdown();       /* before pump so GDBus cleanup completes under LSan (RTv2#11) */
     lng__windows_destroy_all(); /* S4: their events are dropped, state is STOPPED */
     while (gtk_events_pending()) gtk_main_iteration_do(FALSE);
     lng__dispatch_stop();       /* S5, S6 */

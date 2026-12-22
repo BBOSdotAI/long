@@ -1,13 +1,18 @@
-//! ABI layout test: the Rattle declarations in the lng_sys crate must match lng_platform.h in
-//! size and field order. Exits with the number of the first failed check.
+//! ABI v0.2 layout test: verifies all lng_sys structs match lng_platform.h in size & field order.
 
 use lng_sys::*;
 use std::mem::size_of;
 
 unsafe extern "C" {
-    safe fn lng_test_sizes(event: usize, header: usize, window_options: usize, webview_options: usize) -> u32;
+    safe fn lng_test_sizes(
+        event: usize, header: usize, window_options: usize, webview_options: usize,
+        file_dialog: usize, msg_dialog: usize, menu_item: usize, tray_options: usize,
+    ) -> u32;
     safe fn lng_test_fill_event(event: &mut LngEvent);
     fn lng_test_read(headers: &[LngHeader], window: &LngWindowOptions, webview: &LngWebviewOptions) -> u32;
+    fn lng_test_read_v02(
+        fd: &LngFileDialogOptions, md: &LngMessageDialogOptions, menu: &[LngMenuItem], tray: &LngTrayOptions,
+    ) -> u32;
 }
 
 fn text(pointer: *const u8, len: usize) -> &'static [u8] {
@@ -19,8 +24,11 @@ fn header(name: &'static [u8], value: &'static [u8]) -> LngHeader {
 }
 
 fn main() -> u8 {
-    let sizes = [size_of::<LngEvent>(), size_of::<LngHeader>(), size_of::<LngWindowOptions>(), size_of::<LngWebviewOptions>()];
-    if sizes != [112, 32, 32, 24] || lng_test_sizes(sizes[0], sizes[1], sizes[2], sizes[3]) != 1 {
+    let s = [
+        size_of::<LngEvent>(), size_of::<LngHeader>(), size_of::<LngWindowOptions>(), size_of::<LngWebviewOptions>(),
+        size_of::<LngFileDialogOptions>(), size_of::<LngMessageDialogOptions>(), size_of::<LngMenuItem>(), size_of::<LngTrayOptions>(),
+    ];
+    if s != [112, 32, 32, 24, 88, 40, 48, 48] || lng_test_sizes(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]) != 1 {
         return 1;
     }
 
@@ -45,16 +53,40 @@ fn main() -> u8 {
     }
 
     let headers = [header(b"Content-Security-Policy", b"default-src 'self'"), header(b"X-Empty", b"")];
-    let title = b"Long";
+    let (title, url) = (b"Long", b"long://app/index.html");
     let window = LngWindowOptions {
         title: title.as_ptr(), title_len: title.len(), width: 800, height: 600,
         flags: LNG_WINDOW_RESIZABLE | LNG_WINDOW_VISIBLE, reserved: 0,
     };
-    let url = b"long://app/index.html";
     let webview = LngWebviewOptions { url: url.as_ptr(), url_len: url.len(), flags: LNG_WEBVIEW_DEVTOOLS, reserved: 0 };
     if unsafe { lng_test_read(&headers, &window, &webview) } != 1 {
         return 5;
     }
-    println!("abi layout ok: LngEvent 112, LngHeader 32, LngWindowOptions 32, LngWebviewOptions 24");
+
+    let (t_save, p_tmp, n_a, fn_txt, fp_txt) = (b"Save", b"/tmp", b"a.txt", b"Text", b"*.txt");
+    let fd = LngFileDialogOptions {
+        kind: LNG_DIALOG_SAVE_FILE, reserved: 0, title: t_save.as_ptr(), title_len: t_save.len(),
+        default_path: p_tmp.as_ptr(), default_path_len: p_tmp.len(), default_name: n_a.as_ptr(), default_name_len: n_a.len(),
+        filter_name: fn_txt.as_ptr(), filter_name_len: fn_txt.len(), filter_patterns: fp_txt.as_ptr(), filter_patterns_len: fp_txt.len(),
+    };
+    let (t_ask, m_go) = (b"Ask", b"Proceed?");
+    let md = LngMessageDialogOptions {
+        kind: LNG_MSG_CONFIRM, buttons: LNG_BTN_YES_NO,
+        title: t_ask.as_ptr(), title_len: t_ask.len(), message: m_go.as_ptr(), message_len: m_go.len(),
+    };
+    let (lbl, acc) = (b"Flag", b"<Control>f");
+    let menu = [LngMenuItem {
+        id: 7, parent_id: 0, kind: LNG_MENU_CHECK, flags: LNG_MENU_ENABLED | LNG_MENU_CHECKED,
+        label: lbl.as_ptr(), label_len: lbl.len(), accel: acc.as_ptr(), accel_len: acc.len(),
+    }];
+    let (t_app, t_tip, png) = (b"App", b"Tip", b"PNG!");
+    let tray = LngTrayOptions {
+        title: t_app.as_ptr(), title_len: t_app.len(), tooltip: t_tip.as_ptr(), tooltip_len: t_tip.len(),
+        icon_png: png.as_ptr(), icon_png_len: png.len(),
+    };
+    if unsafe { lng_test_read_v02(&fd, &md, &menu, &tray) } != 1 {
+        return 6;
+    }
+    println!("abi layout ok: v0.1 [112,32,32,24], v0.2 [88,40,48,48]");
     0
 }

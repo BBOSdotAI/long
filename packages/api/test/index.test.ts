@@ -1,7 +1,7 @@
 // Unit tests of @long-apps/api against a test bridge (pure TS logic; the real bridge is covered by e2e).
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
-import { invoke, listen, LongError } from '../src/index.ts';
+import { confirmDialog, invoke, listen, LongError, messageDialog } from '../src/index.ts';
 
 type Invoke = (cmd: string, args: unknown) => Promise<unknown>;
 const globals = globalThis as Record<string, unknown>;
@@ -74,4 +74,18 @@ test('listen filters by event name, skips bad messages, and stops', () => {
   stop();
   send('{"event":"tick","payload":3}');
   assert.deepEqual(got, [{ n: 1 }]);
+});
+
+test('messageDialog and confirmDialog invoke path-free native dialog commands', async () => {
+  const calls: Array<{ cmd: string; args: unknown }> = [];
+  useBridge(async (cmd, args) => {
+    calls.push({ cmd, args });
+    return cmd === 'long.dialog.confirm' ? true : null;
+  });
+  assert.equal(await messageDialog('Saved', { title: 'Info', kind: 'info' }), null);
+  assert.equal(await confirmDialog('Continue?', { title: 'Confirm', buttons: 'yes_no' }), true);
+  assert.deepEqual(calls, [
+    { cmd: 'long.dialog.message', args: { message: 'Saved', title: 'Info', kind: 'info' } },
+    { cmd: 'long.dialog.confirm', args: { message: 'Continue?', title: 'Confirm', buttons: 'yes_no' } },
+  ]);
 });

@@ -40,6 +40,8 @@ async function run() {
   expect('handler Err', (await failure('greet', {})).code === 'bad_args');
   expect('unknown command', (await failure('nope')).code === 'unknown_command');
   expect('permission denied', (await failure('secret')).code === 'permission_denied');
+  expect('dialog message denied by default', (await failure('long.dialog.message', { message: 'hi' })).code === 'permission_denied');
+  expect('dialog confirm bad_args rejected', (await failure('long.dialog.confirm', { message: 'x'.repeat(5000) })).code === 'bad_args');
 
   let r = await raw('{not json');
   expect('malformed JSON', r.status === 400 && r.json && r.json.ok === false && r.json.id === null

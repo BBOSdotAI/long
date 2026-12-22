@@ -1,5 +1,7 @@
 use crate::command::{AsyncCommand, Command, Handler};
+use crate::dialogs::DialogWaiters;
 use crate::events::{APP_ORIGIN, on_event, set_active_app};
+use crate::native_ui::{Menu, MenuHandler, TrayConfig, TrayHandler};
 use crate::pool::{DEFAULT_MAX_IN_FLIGHT, DEFAULT_WORKERS, MAX_WORKERS, WorkerPool};
 use crate::sys::report;
 use crate::windows::{LiveWindow, WindowConfig};
@@ -26,6 +28,12 @@ pub struct App {
     pub(crate) initial_windows: Vec<WindowConfig>,
     pub(crate) windows: Vec<LiveWindow>,
     pub(crate) handles: Vec<u64>,
+    pub(crate) dialogs: DialogWaiters,
+    pub(crate) window_menu: Option<Menu>,
+    pub(crate) on_menu: Option<MenuHandler>,
+    pub(crate) tray_config: Option<TrayConfig>,
+    pub(crate) on_tray: Option<TrayHandler>,
+    pub(crate) keep_alive_in_tray: bool,
     pub(crate) quitting: bool,
     pub(crate) failed: bool,
 }
@@ -40,6 +48,8 @@ impl App {
             commands: Vec::new(), worker_count: DEFAULT_WORKERS, pool: None, policy,
             dev_origin: String::new(),
             initial_windows: Vec::new(), windows: Vec::new(), handles: Vec::new(),
+            dialogs: DialogWaiters::new(), window_menu: None, on_menu: None,
+            tray_config: None, on_tray: None, keep_alive_in_tray: false,
             quitting: false, failed: false,
         }
     }
@@ -152,6 +162,8 @@ impl App {
         if stopped != LNG_OK {
             report("lng_shutdown", stopped);
         }
+        // Wake any worker waiting on a dialog before joining the pool (RTv2#9).
+        app.dialogs.stop_all();
         if let Some(pool) = &mut app.pool {
             pool.shutdown();
         }

@@ -3,6 +3,7 @@
 use crate::app::App;
 use crate::assets::validate_relative_path;
 use crate::events::{close_window, quit};
+use crate::native_ui::apply_window_menu;
 use crate::sys::{check, report};
 use lng_sys::*;
 
@@ -113,6 +114,9 @@ pub(crate) fn spawn_window(app: &mut App, cfg: &WindowConfig) -> bool {
         return false;
     }
     app.handles.push(webview);
+    if let Some(menu) = &app.window_menu {
+        apply_window_menu(window, menu);
+    }
     app.windows.push(LiveWindow { label: cfg.label.clone(), window, webview, generation: 0 });
     true
 }

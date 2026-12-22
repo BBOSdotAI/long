@@ -24,6 +24,8 @@ static gboolean on_configure(GtkWidget *widget, GdkEventConfigure *event, gpoint
 static void on_destroy(GtkWidget *widget, gpointer data) {
     (void)widget;
     LngWindow *window = data;
+    lng__dialogs_cancel_for_window(window->handle);
+    g_clear_object(&window->accel_group);
     lng__handle_remove(window->handle);
     lng__queue_event(&(LngEvent){.kind = LNG_EV_WINDOW_DESTROYED, .handle = window->handle});
     g_free(window);
@@ -46,6 +48,9 @@ int32_t lng_window_create(const LngWindowOptions *options, uint64_t *out_window)
         return lng__fail(LNG_E_PLATFORM, "out of memory");
     }
     window->widget = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    window->vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(window->widget), window->vbox);
+    gtk_widget_show(window->vbox); /* RTv2#15: always shown even when window starts hidden */
     char *title = g_strndup((const char *)options->title, options->title_len);
     gtk_window_set_title(GTK_WINDOW(window->widget), title);
     g_free(title);

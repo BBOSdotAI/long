@@ -1,0 +1,192 @@
+//! Non-blocking native file & message dialogs bridged to `AsyncCtx` via pre-allocated waiters (RTv2#9).
+
+use crate::app::App;
+use crate::events::active_app_ptr;
+use crate::sys::{check, post_task};
+use lng_sys::*;
+use std::ffi::c_void;
+use std::sync::{Arc, Condvar, Mutex};
+
+#[derive(Clone, Copy)]
+pub enum MessageKind { Info, Warning, Error, Confirm }
+
+#[derive(Clone, Copy)]
+pub enum MessageButtons { Ok, OkCancel, YesNo }
+
+#[derive(Drop)]
+pub struct FileDialog {
+    pub(crate) title: String,
+    pub(crate) default_path: String,
+    pub(crate) default_name: String,
+    pub(crate) filter_name: String,
+    pub(crate) filter_patterns: String,
+    pub(crate) parent: String,
+}
+
+impl FileDialog {
+    pub fn new() -> FileDialog {
+        FileDialog {
+            title: String::new(), default_path: String::new(), default_name: String::new(),
+            filter_name: String::new(), filter_patterns: String::new(), parent: String::new(),
+        }
+    }
+
+    pub fn title(mut self, v: &str) -> FileDialog { self.title = String::from(v); self }
+    pub fn default_path(mut self, v: &str) -> FileDialog { self.default_path = String::from(v); self }
+    pub fn default_name(mut self, v: &str) -> FileDialog { self.default_name = String::from(v); self }
+    pub fn filter(mut self, name: &str, patterns: &str) -> FileDialog {
+        self.filter_name = String::from(name);
+        self.filter_patterns = String::from(patterns);
+        self
+    }
+    pub fn parent_window(mut self, label: &str) -> FileDialog { self.parent = String::from(label); self }
+}
+
+#[derive(Drop)]
+pub(crate) enum DialogOutcome { Accepted(Vec<String>), Cancelled }
+
+pub(crate) type DialogWaiter = Arc<(Mutex<Option<DialogOutcome>>, Condvar)>;
+
+#[derive(Drop)]
+struct WaiterState { stopping: bool, pending: Vec<(u64, DialogWaiter)> }
+
+#[derive(Drop)]
+pub(crate) struct DialogWaiters { state: Arc<Mutex<WaiterState>> }
+
+impl DialogWaiters {
+    pub(crate) fn new() -> DialogWaiters {
+        DialogWaiters { state: Arc::new(Mutex::new(WaiterState { stopping: false, pending: Vec::new() })) }
+    }
+    pub(crate) fn clone_handle(&self) -> DialogWaiters { DialogWaiters { state: Arc::clone(&self.state) } }
+
+    fn alloc(&self) -> Option<DialogWaiter> {
+        if self.state.lock().stopping { return None; }
+        Some(Arc::new((Mutex::new(None), Condvar::new())))
+    }
+
+    pub(crate) fn register(&self, id: u64, waiter: DialogWaiter) -> bool {
+        let mut guard = self.state.lock();
+        if guard.stopping { return false; }
+        guard.pending.push((id, waiter));
+        true
+    }
+
+    pub(crate) fn complete(&self, id: u64, accepted: bool, data: &[u8]) {
+        let waiter = {
+            let mut guard = self.state.lock();
+            guard.pending.iter().position(|(known, _)| *known == id).map(|i| guard.pending.remove(i).1)
+        };
+        if let Some(waiter) = waiter {
+            let outcome = if accepted {
+                let mut paths = Vec::new();
+                for slice in data.split(|b| *b == 0) {
+                    if !slice.is_empty() {
+                        if let Ok(text) = std::str::from_utf8(slice) { paths.push(String::from(text)); }
+                    }
+                }
+                DialogOutcome::Accepted(paths)
+            } else {
+                DialogOutcome::Cancelled
+            };
+            wake(&waiter, outcome);
+        }
+    }
+
+    pub(crate) fn stop_all(&self) {
+        let pending = {
+            let mut guard = self.state.lock();
+            guard.stopping = true;
+            std::mem::take(&mut guard.pending)
+        };
+        for (_, waiter) in pending { wake(&waiter, DialogOutcome::Cancelled); }
+    }
+}
+
+fn wake(waiter: &DialogWaiter, outcome: DialogOutcome) {
+    let (lock, cvar) = &**waiter;
+    let mut guard = lock.lock();
+    if guard.is_none() {
+        *guard = Some(outcome);
+        drop(guard);
+        cvar.notify_all();
+    }
+}
+
+fn await_outcome(waiter: &DialogWaiter) -> DialogOutcome {
+    let (lock, cvar) = &**waiter;
+    let mut guard = lock.lock();
+    while guard.is_none() { guard = cvar.wait(guard); }
+    guard.take().unwrap_or(DialogOutcome::Cancelled)
+}
+
+#[derive(Drop)]
+struct FileTask { kind: u32, opts: FileDialog, fallback_window: u64, waiter: DialogWaiter }
+
+#[derive(Drop)]
+struct MessageTask { kind: u32, buttons: u32, title: String, message: String, parent_window: u64, waiter: DialogWaiter }
+
+extern "C" fn on_open_file(user: *mut c_void, cancelled: u32) {
+    let task = unsafe { Box::from_raw(user as *mut FileTask) };
+    let ptr = if cancelled == 0 { active_app_ptr() } else { 0 };
+    if ptr == 0 { wake(&task.waiter, DialogOutcome::Cancelled); return; }
+    let app = unsafe { &mut *(ptr as *mut App) };
+    if app.quitting { wake(&task.waiter, DialogOutcome::Cancelled); return; }
+    let parent = if task.opts.parent.is_empty() {
+        task.fallback_window
+    } else {
+        app.windows.iter().find(|w| w.label == task.opts.parent && w.window != 0).map(|w| w.window).unwrap_or(0)
+    };
+    let o = &task.opts;
+    let raw = LngFileDialogOptions {
+        kind: task.kind, reserved: 0, title: o.title.as_ptr(), title_len: o.title.len(),
+        default_path: o.default_path.as_ptr(), default_path_len: o.default_path.len(),
+        default_name: o.default_name.as_ptr(), default_name_len: o.default_name.len(),
+        filter_name: o.filter_name.as_ptr(), filter_name_len: o.filter_name.len(),
+        filter_patterns: o.filter_patterns.as_ptr(), filter_patterns_len: o.filter_patterns.len(),
+    };
+    let mut id: u64 = 0;
+    let rc = unsafe { lng_dialog_file(parent, &raw, &mut id) };
+    check("lng_dialog_file", rc);
+    if rc != LNG_OK || !app.dialogs.register(id, Arc::clone(&task.waiter)) { wake(&task.waiter, DialogOutcome::Cancelled); }
+}
+
+extern "C" fn on_open_message(user: *mut c_void, cancelled: u32) {
+    let task = unsafe { Box::from_raw(user as *mut MessageTask) };
+    let ptr = if cancelled == 0 { active_app_ptr() } else { 0 };
+    if ptr == 0 { wake(&task.waiter, DialogOutcome::Cancelled); return; }
+    let app = unsafe { &mut *(ptr as *mut App) };
+    if app.quitting { wake(&task.waiter, DialogOutcome::Cancelled); return; }
+    let raw = LngMessageDialogOptions {
+        kind: task.kind, buttons: task.buttons, title: task.title.as_ptr(), title_len: task.title.len(),
+        message: task.message.as_ptr(), message_len: task.message.len(),
+    };
+    let mut id: u64 = 0;
+    let rc = unsafe { lng_dialog_message(task.parent_window, &raw, &mut id) };
+    check("lng_dialog_message", rc);
+    if rc != LNG_OK || !app.dialogs.register(id, Arc::clone(&task.waiter)) { wake(&task.waiter, DialogOutcome::Cancelled); }
+}
+
+pub(crate) fn run_file_dialog(waiters: &DialogWaiters, fallback_window: u64, kind: u32, opts: &FileDialog) -> DialogOutcome {
+    let waiter = match waiters.alloc() { Some(w) => w, None => return DialogOutcome::Cancelled };
+    let copy = FileDialog {
+        title: opts.title.clone(), default_path: opts.default_path.clone(), default_name: opts.default_name.clone(),
+        filter_name: opts.filter_name.clone(), filter_patterns: opts.filter_patterns.clone(), parent: opts.parent.clone(),
+    };
+    let task = Box::new(FileTask { kind, opts: copy, fallback_window, waiter: Arc::clone(&waiter) });
+    if !post_task(on_open_file, task) { return DialogOutcome::Cancelled; }
+    await_outcome(&waiter)
+}
+
+pub(crate) fn run_message_dialog(
+    waiters: &DialogWaiters, parent_window: u64, kind: MessageKind, buttons: MessageButtons, title: &str, message: &str,
+) -> bool {
+    let waiter = match waiters.alloc() { Some(w) => w, None => return false };
+    let k = match kind { MessageKind::Info => LNG_MSG_INFO, MessageKind::Warning => LNG_MSG_WARNING, MessageKind::Error => LNG_MSG_ERROR, MessageKind::Confirm => LNG_MSG_CONFIRM };
+    let b = match buttons { MessageButtons::Ok => LNG_BTN_OK, MessageButtons::OkCancel => LNG_BTN_OK_CANCEL, MessageButtons::YesNo => LNG_BTN_YES_NO };
+    let task = Box::new(MessageTask {
+        kind: k, buttons: b, title: String::from(title), message: String::from(message),
+        parent_window, waiter: Arc::clone(&waiter),
+    });
+    if !post_task(on_open_message, task) { return false; }
+    matches!(await_outcome(&waiter), DialogOutcome::Accepted(_))
+}

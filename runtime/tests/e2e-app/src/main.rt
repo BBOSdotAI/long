@@ -2,7 +2,7 @@
 //! cases and reports with `test.done`. Supports `--crash` (main thread) and `--crash-async` (worker).
 //! Exit: 0 ok, 1 runtime failure, 2 the page never reported, 3 a check failed.
 
-use long::{App, AsyncCtx, CommandError, Ctx, Json, WindowConfig};
+use long::{App, AsyncCtx, CommandError, Ctx, Json, Menu, MenuTrayCtx, TrayConfig, TrayEvent, WindowConfig};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
@@ -135,11 +135,23 @@ fn done(ctx: &mut Ctx, args: &Json) -> Result<Json, CommandError> {
     Ok(Json::Null)
 }
 
+fn on_menu(_ctx: &mut MenuTrayCtx, _label: &str, _id: u32) {}
+fn on_tray(ctx: &mut MenuTrayCtx, ev: TrayEvent) {
+    if matches!(ev, TrayEvent::Menu(10)) { ctx.quit_app(); }
+}
+
 fn main() -> u8 {
+    let menu = Menu::new().submenu(1, "_File").item(1, 2, "_Ping", "<Control>p");
+    let tray = TrayConfig::new("e2e").tooltip("e2e tray").menu(Menu::new().item(0, 10, "Quit", ""));
     let status = bundle::apply(App::builder())
         .title("long e2e")
         .devtools(true)
         .workers(4)
+        .menu(menu, on_menu)
+        .tray(tray, on_tray)
+        .keep_alive_in_tray(true) // watcher-less session auto-disables this cleanly (RTv2#11)
+        .with_message_dialogs()
+        .allow("long.dialog.confirm")
         .command("greet", greet).allow("greet")
         .command("echo", echo).allow("echo")
         .command("emit", emit).allow("emit")

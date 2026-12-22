@@ -17,6 +17,9 @@ typedef enum { LNG_ST_NEW, LNG_ST_READY, LNG_ST_RUNNING, LNG_ST_STOPPED } LngSta
 
 typedef struct {
     GtkWidget *widget;
+    GtkWidget *vbox;
+    GtkWidget *menubar;
+    GtkAccelGroup *accel_group;
     uint64_t handle;
     uint64_t webview; /* 0 if none */
     int width, height;
@@ -37,6 +40,9 @@ LngState lng__state(void); /* any thread */
 /* LNG_OK if on the main thread and in one of the allowed states, else an error code. */
 int32_t lng__check(unsigned allowed_states);
 int lng__valid_text(const uint8_t *text, size_t len); /* UTF-8, no NUL; NULL ok only if len 0 */
+static inline char *lng__dup_text(const uint8_t *text, size_t len) {
+    return len ? g_strndup((const char *)text, len) : g_strdup("");
+}
 
 /* dispatch.c. Text fields are copied, so callers pass borrowed pointers (NULL allowed if len 0). */
 void lng__queue_event(const LngEvent *event);
@@ -62,5 +68,17 @@ void lng__decisions_cancel(uint64_t webview); /* 0 = all */
 void lng__scheme_register(WebKitWebContext *context);
 void lng__requests_cancel(uint64_t webview); /* 0 = all; answers 503 */
 size_t lng__pending_requests(void);
+
+/* dialog.c */
+void lng__dialogs_cancel_for_window(uint64_t window);
+void lng__dialogs_cancel_all(void);
+
+/* menu.c */
+int32_t lng__validate_menu_items(const LngMenuItem *items, size_t count);
+
+/* tray.c & dbusmenu.c */
+void lng__tray_shutdown(void);
+guint lng__dbusmenu_export(GDBusConnection *bus, const LngMenuItem *items, size_t count, GError **error);
+void lng__dbusmenu_unexport(GDBusConnection *bus, guint reg_id);
 
 #endif

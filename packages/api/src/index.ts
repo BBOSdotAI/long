@@ -7,8 +7,8 @@ interface Bridge {
 }
 
 /** A failed `invoke`. `code` is the command's own error code, a framework code
- * (`unknown_command`, `permission_denied`, ...), or one of `no_bridge`, `transport`, `timeout`,
- * `page_unloaded`. */
+ * (`unknown_command`, `permission_denied`, `busy`, ...), or one of `no_bridge`, `transport`,
+ * `timeout`, `page_unloaded`. */
 export class LongError extends Error {
   readonly code: string;
 
@@ -20,7 +20,19 @@ export class LongError extends Error {
 }
 
 export interface InvokeOptions {
-  /** Reject with `timeout` after this many milliseconds. Default 30 000. */
+  /** Reject with `timeout` after this many milliseconds. Default 30 000; 0 disables the timer. */
+  timeoutMs?: number;
+}
+
+export interface MessageDialogOptions {
+  title?: string;
+  kind?: 'info' | 'warning' | 'error';
+  timeoutMs?: number;
+}
+
+export interface ConfirmDialogOptions {
+  title?: string;
+  buttons?: 'ok_cancel' | 'yes_no';
   timeoutMs?: number;
 }
 
@@ -59,9 +71,10 @@ export function invoke<T = unknown>(cmd: string, args?: unknown, options: Invoke
       return;
     }
     hookUnload();
-    const timer = setTimeout(() => fail(new LongError('timeout', `${cmd} got no reply`)), options.timeoutMs ?? 30_000);
+    const ms = options.timeoutMs ?? 30_000;
+    const timer = ms > 0 ? setTimeout(() => fail(new LongError('timeout', `${cmd} got no reply`)), ms) : undefined;
     const settle = () => {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       pending.delete(fail);
     };
     const fail = (error: LongError) => {
@@ -91,4 +104,16 @@ export function listen<T = unknown>(event: string, callback: (payload: T) => voi
     }
     if (message?.event === event) callback(message.payload as T);
   });
+}
+
+/** Shows a native message dialog (opt-in via `with_message_dialogs().allow("long.dialog.message")`). */
+export function messageDialog(message: string, options: MessageDialogOptions = {}): Promise<null> {
+  const { timeoutMs = 0, ...rest } = options;
+  return invoke<null>('long.dialog.message', { message, ...rest }, { timeoutMs });
+}
+
+/** Shows a native confirm dialog returning a boolean (opt-in via `allow("long.dialog.confirm")`). */
+export function confirmDialog(message: string, options: ConfirmDialogOptions = {}): Promise<boolean> {
+  const { timeoutMs = 0, ...rest } = options;
+  return invoke<boolean>('long.dialog.confirm', { message, ...rest }, { timeoutMs });
 }

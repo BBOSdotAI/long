@@ -20,7 +20,7 @@ export ASAN_OPTIONS := detect_leaks=1
 export LSAN_OPTIONS := suppressions=$(CURDIR)/tests/lsan.supp:print_suppressions=0
 endif
 
-SRC := common/handles.c common/errors.c linux/app.c linux/crash.c linux/dispatch.c linux/window.c linux/webview.c linux/scheme.c
+SRC := common/handles.c common/errors.c linux/app.c linux/crash.c linux/dispatch.c linux/window.c linux/webview.c linux/scheme.c linux/dialog.c linux/menu.c linux/dbusmenu.c linux/tray.c
 OBJ := $(SRC:%.c=$(OUT)/%.o)
 LIB := $(OUT)/liblng-platform.a
 HEADERS := include/lng_platform.h common/common.h linux/internal.h linux/bridge-script.h
@@ -44,9 +44,13 @@ $(OUT)/%: tests/c/%.c $(LIB) $(HEADERS)
 $(OUT)/harness: tests/e2e/harness.c tests/e2e/harness-checks.c $(LIB) $(HEADERS) tests/e2e/harness.h
 	$(CC) $(CFLAGS) $(LDFLAGS) $(filter %.c,$^) $(LIB) $(LIBS) -o $@
 
-check: $(OUT)/handles-test $(OUT)/loop-test $(OUT)/harness
+$(OUT)/tray-watcher: tests/e2e/tray-watcher.c
+	$(CC) $(CFLAGS) $(LDFLAGS) $< $(LIBS) -o $@
+
+check: $(OUT)/handles-test $(OUT)/loop-test $(OUT)/ui-test $(OUT)/tray-watcher $(OUT)/harness
 	$(OUT)/handles-test
 	$(GUI) $(OUT)/loop-test
+	$(GUI) env TRAY_WATCHER=$(OUT)/tray-watcher $(OUT)/ui-test
 	$(GUI) $(OUT)/harness
 
 .PHONY: all check

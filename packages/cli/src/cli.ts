@@ -4,8 +4,9 @@
 //   long init DIR                     copy the React template
 //   long dev [--port N] [--self-test] Vite dev server + a dev build that loads it (RT#10)
 //   long build [--target release|test] vite build, embed, Rattle build -> build/NAME
-import { spawn, spawnSync, type SpawnSyncOptions } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess, type SpawnSyncOptions } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { get as httpGet } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -50,33 +51,43 @@ function build(dir: string, target: string): void {
   console.log(`long: built ${output} (${target})`);
 }
 
-async function waitFor(url: string, timeoutMs: number): Promise<void> {
+function probeLocal(port: number): Promise<string | null> {
+  return new Promise((done) => {
+    const req = httpGet({ host: '127.0.0.1', port, path: '/', timeout: 1000 }, (res) => {
+      res.resume();
+      done(res.statusCode && res.statusCode < 400 ? null : `HTTP ${res.statusCode ?? 0}`);
+    });
+    req.on('error', (err: NodeJS.ErrnoException) => done(err.code ?? err.message));
+    req.on('timeout', () => { req.destroy(); done('timeout'); });
+  });
+}
+
+async function waitFor(port: number, vite: ChildProcess, timeoutMs: number): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let last = 'no response';
   while (Date.now() < deadline) {
-    try {
-      const res = await fetch(url);
-      if (res.ok) return;
-      last = `HTTP ${res.status}`;
-    } catch (err) {
-      last = err instanceof Error ? err.message : String(err);
+    if (vite.exitCode !== null || vite.signalCode !== null) {
+      throw new CliError(`vite exited early (${vite.exitCode ?? vite.signalCode})`);
     }
+    const err = await probeLocal(port);
+    if (err === null) return;
+    last = err;
     await new Promise((done) => setTimeout(done, 200));
   }
-  throw new CliError(`no dev server at ${url}: ${last}`);
+  throw new CliError(`no dev server at http://localhost:${port}/: ${last}`);
 }
 
 async function dev(dir: string, port: number, selfTest: boolean): Promise<number> {
   const url = `http://localhost:${port}/`;
-  // Keep stdin as an open pipe so Vite does not exit on immediate EOF in non-interactive CI runners.
-  const vite = spawn('pnpm', ['exec', 'vite', '--port', String(port), '--strictPort', ...(selfTest ? ['--mode', 'test'] : [])], {
-    cwd: dir,
-    stdio: ['pipe', 'inherit', 'inherit'],
-    detached: true,
-  });
+  // Bind IPv4 loopback deterministically (avoids Docker localhost ::1/127.0.0.1 mismatch); keep stdin open.
+  const vite = spawn(
+    'pnpm',
+    ['exec', 'vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort', ...(selfTest ? ['--mode', 'test'] : [])],
+    { cwd: dir, stdio: ['pipe', 'inherit', 'inherit'], detached: true },
+  );
   try {
     const binary = rattleBuild(dir, appName(dir), ['--dev', url, ...(selfTest ? ['--test'] : [])]);
-    await waitFor(url, 30_000);
+    await waitFor(port, vite, 30_000);
     const app = spawnSync(binary, [], { stdio: 'inherit' });
     return app.status ?? 1;
   } finally {

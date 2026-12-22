@@ -1,21 +1,20 @@
 //! long: the Long runtime. All framework policy lives here, over the long-platform C ABI
-//! (docs/abi/long-platform.md): which commands exist and who may call them, what `long://app/`
-//! serves, which navigations load, and the lifecycle and shutdown order.
-//!
-//! ```ignore
-//! bundle::apply(App::builder()).title("Greet").command("greet", greet).allow("greet").run()
-//! ```
+//! (docs/abi/long-platform.md).
 
 mod app;
 pub mod assets;
 mod command;
+pub mod dialogs;
 mod events;
 pub mod ipc;
+pub mod native_ui;
 mod pool;
 mod sys;
 pub mod windows;
 
 pub use app::{App, Asset};
 pub use command::{AsyncCommand, AsyncCtx, Command, CommandError, Ctx};
+pub use dialogs::{FileDialog, MessageButtons, MessageKind};
 pub use ipc_protocol::{Json, to_json};
+pub use native_ui::{Menu, MenuHandler, MenuTrayCtx, TrayConfig, TrayEvent, TrayHandler};
 pub use windows::WindowConfig;

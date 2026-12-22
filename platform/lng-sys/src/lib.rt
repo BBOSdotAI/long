@@ -1,6 +1,4 @@
-//! lng_sys: Rattle declaration of the long-platform ABI v0.1 (`platform/include/lng_platform.h`).
-//! Kinds are `u32` because Rattle does not mask enums that come from C. Pointer + length pairs
-//! inside structs are raw, since a slice field must never be null and C owns these pointers.
+//! lng_sys: Rattle declaration of the long-platform ABI v0.2 (`platform/include/lng_platform.h`).
 
 use std::ffi::c_void;
 
@@ -25,17 +23,36 @@ pub const LNG_EV_IPC_MESSAGE: u32 = 6;
 pub const LNG_EV_NAVIGATION_REQUEST: u32 = 7;
 pub const LNG_EV_SCHEME_REQUEST: u32 = 8;
 pub const LNG_EV_WEBVIEW_COMMITTED: u32 = 9;
+pub const LNG_EV_DIALOG_RESULT: u32 = 10;
+pub const LNG_EV_MENU_CLICKED: u32 = 11;
+pub const LNG_EV_TRAY_ACTIVATE: u32 = 12;
+pub const LNG_EV_TRAY_MENU_CLICKED: u32 = 13;
 
 pub const LNG_F_MAIN_FRAME: u32 = 1;
-
 pub const LNG_NAV_OTHER: u32 = 0;
 pub const LNG_NAV_LINK: u32 = 1;
 pub const LNG_NAV_REDIRECT: u32 = 2;
 pub const LNG_NAV_NEW_WINDOW: u32 = 3;
-
 pub const LNG_WINDOW_RESIZABLE: u32 = 1;
 pub const LNG_WINDOW_VISIBLE: u32 = 2;
 pub const LNG_WEBVIEW_DEVTOOLS: u32 = 1;
+pub const LNG_DIALOG_OPEN_FILE: u32 = 1;
+pub const LNG_DIALOG_OPEN_FILES: u32 = 2;
+pub const LNG_DIALOG_OPEN_FOLDER: u32 = 3;
+pub const LNG_DIALOG_SAVE_FILE: u32 = 4;
+pub const LNG_MSG_INFO: u32 = 1;
+pub const LNG_MSG_WARNING: u32 = 2;
+pub const LNG_MSG_ERROR: u32 = 3;
+pub const LNG_MSG_CONFIRM: u32 = 4;
+pub const LNG_BTN_OK: u32 = 1;
+pub const LNG_BTN_OK_CANCEL: u32 = 2;
+pub const LNG_BTN_YES_NO: u32 = 3;
+pub const LNG_MENU_ITEM: u32 = 1;
+pub const LNG_MENU_SUBMENU: u32 = 2;
+pub const LNG_MENU_SEPARATOR: u32 = 3;
+pub const LNG_MENU_CHECK: u32 = 4;
+pub const LNG_MENU_ENABLED: u32 = 1;
+pub const LNG_MENU_CHECKED: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -88,15 +105,64 @@ pub struct LngWebviewOptions {
     pub reserved: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LngFileDialogOptions {
+    pub kind: u32,
+    pub reserved: u32,
+    pub title: *const u8,
+    pub title_len: usize,
+    pub default_path: *const u8,
+    pub default_path_len: usize,
+    pub default_name: *const u8,
+    pub default_name_len: usize,
+    pub filter_name: *const u8,
+    pub filter_name_len: usize,
+    pub filter_patterns: *const u8,
+    pub filter_patterns_len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LngMessageDialogOptions {
+    pub kind: u32,
+    pub buttons: u32,
+    pub title: *const u8,
+    pub title_len: usize,
+    pub message: *const u8,
+    pub message_len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LngMenuItem {
+    pub id: u32,
+    pub parent_id: u32,
+    pub kind: u32,
+    pub flags: u32,
+    pub label: *const u8,
+    pub label_len: usize,
+    pub accel: *const u8,
+    pub accel_len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct LngTrayOptions {
+    pub title: *const u8,
+    pub title_len: usize,
+    pub tooltip: *const u8,
+    pub tooltip_len: usize,
+    pub icon_png: *const u8,
+    pub icon_png_len: usize,
+}
+
 pub type LngEventFn = extern "C" fn(*const LngEvent, *mut c_void);
 pub type LngTaskFn = extern "C" fn(*mut c_void, u32);
 
-// A `&[u8]` parameter is passed as C's (pointer, length) pair. Calls whose arguments hold raw
-// pointers that C reads are unsafe: the caller vouches that each points at `len` live bytes.
 unsafe extern "C" {
     pub safe fn lng_abi_version() -> u32;
     pub safe fn lng_last_error(buf: &mut [u8]) -> usize;
-
     pub safe fn lng_init() -> i32;
     pub fn lng_set_event_handler(handler: LngEventFn, user: *mut c_void) -> i32;
     pub safe fn lng_set_limits(max_ipc_body: u64, max_pending_requests: u32) -> i32;
@@ -104,17 +170,19 @@ unsafe extern "C" {
     pub safe fn lng_quit() -> i32;
     pub fn lng_post_to_main(task: LngTaskFn, user: *mut c_void) -> i32;
     pub safe fn lng_shutdown() -> i32;
-
     pub fn lng_window_create(options: &LngWindowOptions, out_window: &mut u64) -> i32;
     pub safe fn lng_window_set_title(window: u64, title: &[u8]) -> i32;
     pub safe fn lng_window_set_size(window: u64, width: u32, height: u32) -> i32;
     pub safe fn lng_window_set_visible(window: u64, visible: u32) -> i32;
     pub safe fn lng_window_destroy(window: u64) -> i32;
-
+    pub fn lng_window_set_menu(window: u64, items: &[LngMenuItem]) -> i32;
     pub fn lng_webview_create(window: u64, options: &LngWebviewOptions, out_webview: &mut u64) -> i32;
     pub safe fn lng_webview_navigate(webview: u64, url: &[u8]) -> i32;
     pub safe fn lng_webview_post_message(webview: u64, generation: u64, message: &[u8]) -> i32;
     pub safe fn lng_navigation_decide(decision: u64, allow: u32) -> i32;
-
     pub fn lng_scheme_respond(request: u64, status: u32, mime: &[u8], headers: &[LngHeader], body: &[u8]) -> i32;
+    pub fn lng_dialog_file(parent_window: u64, options: &LngFileDialogOptions, out_id: &mut u64) -> i32;
+    pub fn lng_dialog_message(parent_window: u64, options: &LngMessageDialogOptions, out_id: &mut u64) -> i32;
+    pub fn lng_tray_set(options: &LngTrayOptions, menu: &[LngMenuItem]) -> i32;
+    pub safe fn lng_tray_clear() -> i32;
 }

@@ -68,6 +68,7 @@ pub(crate) fn on_message(app: &mut App, event: &LngEvent) {
                 generation: event.generation,
                 close: AtomicBool::new(false),
                 actions: Mutex::new(Vec::new()),
+                dialogs: app.dialogs.clone_handle(),
             };
             let job = AsyncJob {
                 handler: func,
